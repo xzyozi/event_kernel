@@ -11,9 +11,9 @@ use core::slice;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ek_core::{
-    Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HistoryView,
-    Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult, Strategy,
-    StrategyStatus, TraceHeader, TraceRecord, TraceSink,
+    Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HandleState,
+    HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult,
+    Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
 };
 
 /// C ABI メジャーバージョン。
@@ -1138,13 +1138,18 @@ pub unsafe extern "C" fn ek_kernel_read_strategy_arena(
 /// ハンドルと確保済みメモリを解放する（F-007）。NULL は無処理で `EK_OK`。
 ///
 /// # Safety
-/// `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドル（かつコールバック外）であること。
+/// `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドルであること。
+/// コールバック内（`Running` 中）で呼ぶと `EK_ERR_REENTRANT` を返し、解放しない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ek_kernel_destroy(handle: *mut EkKernelHandle) -> i32 {
     if handle.is_null() {
         return EK_OK;
     }
     match catch_unwind(AssertUnwindSafe(|| {
+        // Running 中（コールバック内）の解放は use-after-free になるため拒否する（EK-IF-001 2.2節）。
+        if unsafe { &*handle }.kernel.state() == HandleState::Running {
+            return EK_ERR_REENTRANT;
+        }
         let boxed = unsafe { Box::from_raw(handle) };
         let _ = boxed.kernel.destroy_multi_with_trace();
         EK_OK
