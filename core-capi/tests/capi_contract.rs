@@ -5,7 +5,7 @@ use core::mem::size_of;
 
 use ek_capi::{
     EK_CAPI_ABI_MAJOR, EK_CAPI_ABI_MINOR, EK_ERR_INVALID_ARGUMENT, EK_ERR_PANIC, EK_ERR_POISONED,
-    EK_ERR_STRATEGY_FAILURE, EK_OK, EK_STEP_FINISHED, EkAction, EkEventHeader, EkExecVTable,
+    EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK, EK_STEP_FINISHED, EkAction, EkEventHeader, EkExecVTable,
     EkFeedVTable, EkKernelConfig, EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult,
     EkStrategyCtx, EkStrategyVTable, ek_capi_abi_version, ek_kernel_capture, ek_kernel_create,
     ek_kernel_destroy, ek_kernel_init_strategy_arena, ek_kernel_read_strategy_arena,
@@ -225,6 +225,89 @@ unsafe extern "C-unwind" fn strat_on_event(
         data.fills_seen += 1;
     }
     0
+}
+
+struct DestroyProbe {
+    handle: *mut EkKernelHandle,
+    destroy_rc: i32,
+}
+
+unsafe extern "C-unwind" fn strat_destroy_in_callback(
+    user_data: *mut c_void,
+    _ctx_ptr: *const EkStrategyCtx,
+    _header_ptr: *const EkEventHeader,
+    _payload: *const u8,
+    _payload_len: usize,
+) -> u32 {
+    let probe = unsafe { &mut *(user_data as *mut DestroyProbe) };
+    probe.destroy_rc = unsafe { ek_kernel_destroy(probe.handle) };
+    0
+}
+
+#[test]
+fn tr_if_006_destroy_inside_callback_is_rejected_as_reentrant() {
+    let feed_data = Box::into_raw(Box::new(FeedData {
+        timestamps: vec![100],
+        pos: 0,
+    }));
+    let exec_data = Box::into_raw(Box::new(ExecData {
+        pending: None,
+        seq: 0,
+    }));
+    let probe = Box::into_raw(Box::new(DestroyProbe {
+        handle: core::ptr::null_mut(),
+        destroy_rc: i32::MIN,
+    }));
+    let cfg = default_cfg();
+    let feed = EkFeedVTable {
+        user_data: feed_data.cast(),
+        peek_next_timestamp: Some(feed_peek),
+        pop_next: Some(feed_pop),
+        position: Some(feed_position),
+        validate_position: None,
+        seek: Some(feed_seek),
+    };
+    let exec = EkExecVTable {
+        user_data: exec_data.cast(),
+        on_arrival: Some(exec_on_arrival),
+        on_market_event: Some(exec_on_market),
+        poll_result: Some(exec_poll),
+        capture_state: None,
+        validate_state: None,
+        restore_state: None,
+    };
+    let strat = EkStrategyVTable {
+        user_data: probe.cast(),
+        on_event: Some(strat_destroy_in_callback),
+    };
+    let mut handle: *mut EkKernelHandle = core::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            ek_kernel_create(
+                &cfg,
+                &feed,
+                1,
+                &exec,
+                core::ptr::null(),
+                &strat,
+                &mut handle,
+            )
+        },
+        EK_OK
+    );
+    unsafe { (*probe).handle = handle };
+
+    let mut step_res = EkStepResult::default();
+    assert_eq!(unsafe { ek_kernel_step(handle, &mut step_res) }, EK_OK);
+    assert_eq!(unsafe { (*probe).destroy_rc }, EK_ERR_REENTRANT);
+
+    // 拒否されたためハンドルは有効なままで、コールバック外からは破棄できる。
+    assert_eq!(unsafe { ek_kernel_destroy(handle) }, EK_OK);
+    unsafe {
+        drop(Box::from_raw(probe));
+        drop(Box::from_raw(exec_data));
+        drop(Box::from_raw(feed_data));
+    }
 }
 
 fn default_cfg() -> EkKernelConfig {
