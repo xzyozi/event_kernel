@@ -12,8 +12,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ek_core::{
     Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HandleState,
-    HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult, Strategy,
-    StrategyStatus, TraceHeader, TraceRecord, TraceSink,
+    HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult,
+    Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
 };
 
 /// C ABI メジャーバージョン。

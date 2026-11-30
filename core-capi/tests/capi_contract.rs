@@ -5,8 +5,8 @@ use core::mem::size_of;
 
 use ek_capi::{
     EK_CAPI_ABI_MAJOR, EK_CAPI_ABI_MINOR, EK_ERR_INVALID_ARGUMENT, EK_ERR_PANIC, EK_ERR_POISONED,
-    EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK, EK_STEP_FINISHED, EkAction, EkEventHeader, EkExecVTable,
-    EkFeedVTable, EkKernelConfig, EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult,
+    EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK, EK_STEP_FINISHED, EkAction, EkEventHeader,
+    EkExecVTable, EkFeedVTable, EkKernelConfig, EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult,
     EkStrategyCtx, EkStrategyVTable, ek_capi_abi_version, ek_kernel_capture, ek_kernel_create,
     ek_kernel_destroy, ek_kernel_init_strategy_arena, ek_kernel_read_strategy_arena,
     ek_kernel_restore, ek_kernel_run, ek_kernel_state_digest, ek_kernel_step,
