@@ -25,10 +25,10 @@ use ek_core::{
     STEP_FINISHED, SnapshotPort, StepResult, Strategy, StrategyStatus, TraceHeader, TraceRecord,
     TraceSink, ViewLease, ViewToken, event_type,
 };
-use pyo3::exceptions::{PyException, PyIndexError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyException, PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBytes, PySequence, PySlice};
+use pyo3::types::{PyAny, PyBool, PyBytes, PySequence, PySlice};
 
 pyo3::create_exception!(_core, KernelError, PyException);
 pyo3::create_exception!(_core, KernelFatalError, KernelError);
@@ -45,6 +45,13 @@ pyo3::create_exception!(_core, PortFailureError, KernelFatalError);
 pyo3::create_exception!(_core, ResultOverflowError, KernelFatalError);
 pyo3::create_exception!(_core, StrategyFailureError, KernelFatalError);
 pyo3::create_exception!(_core, KernelPanicError, KernelFatalError);
+
+fn with_cause(py: Python<'_>, err: PyErr, cause: Option<PyErr>) -> PyErr {
+    if let Some(orig) = cause {
+        err.set_cause(py, Some(orig));
+    }
+    err
+}
 
 fn map_error_code(py: Python<'_>, code: i32, detail: i32, cause: Option<PyErr>) -> PyErr {
     match code {
@@ -64,28 +71,71 @@ fn map_error_code(py: Python<'_>, code: i32, detail: i32, cause: Option<PyErr>) 
         ERR_SNAPSHOT_UNSUPPORTED => {
             SnapshotUnsupportedError::new_err(format!("ERR_SNAPSHOT_UNSUPPORTED ({code})"))
         }
-        ERR_SNAPSHOT_IO => SnapshotIoError::new_err(format!("ERR_SNAPSHOT_IO ({code})")),
-        ERR_SNAPSHOT_INVALID | ERR_SNAPSHOT_MISMATCH => {
-            SnapshotRestoreError::new_err(format!("ERR_SNAPSHOT_RESTORE ({code})"))
-        }
-        ERR_PORT_FAILURE => {
-            PortFailureError::new_err(format!("ERR_PORT_FAILURE ({code}, detail={detail})"))
-        }
+        ERR_SNAPSHOT_IO => with_cause(
+            py,
+            SnapshotIoError::new_err(format!("ERR_SNAPSHOT_IO ({code})")),
+            cause,
+        ),
+        ERR_SNAPSHOT_INVALID | ERR_SNAPSHOT_MISMATCH => with_cause(
+            py,
+            SnapshotRestoreError::new_err(format!("ERR_SNAPSHOT_RESTORE ({code})")),
+            cause,
+        ),
+        ERR_PORT_FAILURE => with_cause(
+            py,
+            PortFailureError::new_err(format!("ERR_PORT_FAILURE ({code}, detail={detail})")),
+            cause,
+        ),
         ERR_RESULT_OVERFLOW => {
             ResultOverflowError::new_err(format!("ERR_RESULT_OVERFLOW ({code})"))
         }
-        ERR_STRATEGY_FAILURE => {
-            let err = StrategyFailureError::new_err(format!(
+        ERR_STRATEGY_FAILURE => with_cause(
+            py,
+            StrategyFailureError::new_err(format!(
                 "ERR_STRATEGY_FAILURE ({code}, detail={detail})"
-            ));
-            if let Some(orig) = cause {
-                err.set_cause(py, Some(orig));
-            }
-            err
-        }
+            )),
+            cause,
+        ),
         ERR_PANIC => KernelPanicError::new_err(format!("ERR_PANIC ({code})")),
         other => KernelError::new_err(format!("Kernel error ({other}, detail={detail})")),
     }
+}
+
+/// Python ポート呼出の失敗時に元の例外を保存し `PortError` へ変換する補助関数。
+fn capture_py_port_err<T>(
+    last_py_err: &Rc<RefCell<Option<PyErr>>>,
+    code: i32,
+    res: PyResult<T>,
+) -> Result<T, PortError> {
+    res.map_err(|e| {
+        *last_py_err.borrow_mut() = Some(e);
+        PortError(code)
+    })
+}
+
+/// # Safety
+/// 呼び出し元（コールバック終了時）が `ViewGuard` により `PyStrategyContext` を無効化し、
+/// 返された生ポインタが元の `submit_dyn` の生存期間を超えて参照されないこと。
+unsafe fn erase_submit_lifetime(
+    submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32,
+) -> *mut (dyn FnMut(&Action<'_>) -> i32 + 'static) {
+    unsafe {
+        std::mem::transmute::<
+            *mut dyn FnMut(&Action<'_>) -> i32,
+            *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
+        >(submit_dyn)
+    }
+}
+
+/// Python 戦略コールバック戻り値を厳格な非負整数（`u32`、`bool` 不可）として抽出する（#36）。
+fn extract_strategy_status(py: Python<'_>, ret: Py<PyAny>) -> PyResult<StrategyStatus> {
+    let bound = ret.bind(py);
+    if bound.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err(
+            "Strategy callback must return non-negative int (bool is not allowed)",
+        ));
+    }
+    bound.extract::<u32>()
 }
 
 /// ビューの有効期限（コールバック外アクセス時 `RuntimeError`）をチェックする。
@@ -721,6 +771,7 @@ enum PyFeedKind {
 
 struct PyFeedPortAdapter {
     kind: PyFeedKind,
+    last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
 impl EventFeedPort for PyFeedPortAdapter {
@@ -728,15 +779,19 @@ impl EventFeedPort for PyFeedPortAdapter {
         match &mut self.kind {
             PyFeedKind::Native(n) => Ok(n.timestamps.get(n.pos).copied()),
             PyFeedKind::PythonObj(obj) => Python::attach(|py| {
-                let res = obj
-                    .call_method0(py, "peek_next_timestamp")
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                let res = capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method0(py, "peek_next_timestamp"),
+                )?;
                 if res.is_none(py) {
                     Ok(None)
                 } else {
-                    res.extract::<i64>(py)
-                        .map(Some)
-                        .map_err(|_| PortError(ERR_PORT_FAILURE))
+                    capture_py_port_err(
+                        &self.last_py_err,
+                        ERR_PORT_FAILURE,
+                        res.extract::<i64>(py).map(Some),
+                    )
                 }
             }),
         }
@@ -761,12 +816,14 @@ impl EventFeedPort for PyFeedPortAdapter {
                 Ok(())
             }
             PyFeedKind::PythonObj(obj) => Python::attach(|py| {
-                let tuple = obj
-                    .call_method0(py, "pop_next")
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                let tuple = capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method0(py, "pop_next"),
+                )?;
                 let bound = tuple.bind(py);
                 let (ts, seq, stream_id, ev_type, flags, data): (i64, u64, u32, u16, u16, Vec<u8>) =
-                    bound.extract().map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                    capture_py_port_err(&self.last_py_err, ERR_PORT_FAILURE, bound.extract())?;
                 *header = EventHeader {
                     timestamp_ns: ts,
                     sequence_id: seq,
@@ -802,11 +859,13 @@ impl EventFeedPort for PyFeedPortAdapter {
                         len: 0,
                     });
                 }
-                let res = obj
-                    .call_method0(py, "position")
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                let res = capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method0(py, "position"),
+                )?;
                 let (seekable, token): (bool, Vec<u8>) =
-                    res.extract(py).map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                    capture_py_port_err(&self.last_py_err, ERR_PORT_FAILURE, res.extract(py))?;
                 if !seekable {
                     return Ok(FeedPosition {
                         seekable: false,
@@ -842,9 +901,12 @@ impl EventFeedPort for PyFeedPortAdapter {
                 if !obj.bind(py).hasattr("validate_position").unwrap_or(false) {
                     return Ok(());
                 }
-                obj.call_method1(py, "validate_position", (PyBytes::new(py, token),))
-                    .map(|_| ())
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(py, "validate_position", (PyBytes::new(py, token),)),
+                )
+                .map(|_| ())
             }),
         }
     }
@@ -866,9 +928,12 @@ impl EventFeedPort for PyFeedPortAdapter {
                 if !obj.bind(py).hasattr("seek").unwrap_or(false) {
                     return Err(PortError(ERR_PORT_FAILURE));
                 }
-                obj.call_method1(py, "seek", (PyBytes::new(py, token),))
-                    .map(|_| ())
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(py, "seek", (PyBytes::new(py, token),)),
+                )
+                .map(|_| ())
             }),
         }
     }
@@ -880,16 +945,51 @@ impl EventFeedPort for PyFeedPortAdapter {
 pub struct PySimExecution {
     pending: VecDeque<(EventHeader, Vec<u8>)>,
     delay_ns: i64,
+    cash: i64,
+    position_qty: i64,
+    last_price: i64,
+}
+
+impl PySimExecution {
+    fn apply_fill(&mut self, payload: &[u8]) {
+        let side = payload
+            .get(12)
+            .map_or(1i64, |&b| if b == 0 { 1 } else { i64::from(b as i8) });
+        let fill_price = payload
+            .get(16..24)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0i64, i64::from_le_bytes);
+        let fill_qty = payload
+            .get(24..32)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0i64, i64::from_le_bytes);
+        let fee = payload
+            .get(32..40)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0i64, i64::from_le_bytes);
+        let signed_qty = side.saturating_mul(fill_qty);
+        let notional = signed_qty.saturating_mul(fill_price);
+        self.cash = self.cash.saturating_sub(notional).saturating_sub(fee);
+        self.position_qty = self.position_qty.saturating_add(signed_qty);
+        self.last_price = fill_price;
+    }
+
+    fn equity_snapshot(&self) -> (i64, i64) {
+        (self.cash, self.position_qty.saturating_mul(self.last_price))
+    }
 }
 
 #[pymethods]
 impl PySimExecution {
     #[new]
-    #[pyo3(signature = (delay_ns=5))]
-    fn new(delay_ns: i64) -> Self {
+    #[pyo3(signature = (delay_ns=5, initial_cash=0))]
+    fn new(delay_ns: i64, initial_cash: i64) -> Self {
         Self {
             pending: VecDeque::new(),
             delay_ns: delay_ns.max(0),
+            cash: initial_cash,
+            position_qty: 0,
+            last_price: 0,
         }
     }
 }
@@ -900,13 +1000,18 @@ enum PyExecKind {
 }
 
 struct PyExecPortAdapter {
-    kind: PyExecKind,
+    kind: Rc<RefCell<PyExecKind>>,
     tables: Rc<RefCell<ResultTables>>,
+    last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
 impl ExecutionPort for PyExecPortAdapter {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
-        match &mut self.kind {
+        let mut kind = self
+            .kind
+            .try_borrow_mut()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &mut *kind {
             PyExecKind::Native(sim) => {
                 let rnd = rng.next_u64();
                 let mut payload = vec![0u8; event.payload.len()];
@@ -934,13 +1039,16 @@ impl ExecutionPort for PyExecPortAdapter {
                     event.header.event_type,
                     event.header.flags,
                 );
-                obj.call_method1(
-                    py,
-                    "on_arrival",
-                    (hdr, PyBytes::new(py, event.payload), rnd),
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(
+                        py,
+                        "on_arrival",
+                        (hdr, PyBytes::new(py, event.payload), rnd),
+                    ),
                 )
                 .map(|_| ())
-                .map_err(|_| PortError(ERR_PORT_FAILURE))
             }),
         }
     }
@@ -951,7 +1059,11 @@ impl ExecutionPort for PyExecPortAdapter {
         history: HistoryView<'_>,
         rng: &mut Prng,
     ) -> Result<(), PortError> {
-        match &mut self.kind {
+        let mut kind = self
+            .kind
+            .try_borrow_mut()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &mut *kind {
             PyExecKind::Native(_) => Ok(()),
             PyExecKind::PythonObj(obj) => Python::attach(|py| {
                 if !obj.bind(py).hasattr("on_market_event").unwrap_or(false) {
@@ -965,13 +1077,16 @@ impl ExecutionPort for PyExecPortAdapter {
                     event.header.event_type,
                     event.header.flags,
                 );
-                obj.call_method1(
-                    py,
-                    "on_market_event",
-                    (hdr, PyBytes::new(py, event.payload), history.len(), rnd),
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(
+                        py,
+                        "on_market_event",
+                        (hdr, PyBytes::new(py, event.payload), history.len(), rnd),
+                    ),
                 )
                 .map(|_| ())
-                .map_err(|_| PortError(ERR_PORT_FAILURE))
             }),
         }
     }
@@ -981,7 +1096,11 @@ impl ExecutionPort for PyExecPortAdapter {
         header: &mut EventHeader,
         payload: &mut [u8],
     ) -> Result<bool, PortError> {
-        match &mut self.kind {
+        let mut kind = self
+            .kind
+            .try_borrow_mut()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &mut *kind {
             PyExecKind::Native(sim) => {
                 let Some((hdr, pl)) = sim.pending.pop_front() else {
                     return Ok(false);
@@ -991,19 +1110,22 @@ impl ExecutionPort for PyExecPortAdapter {
                 let n = payload.len().min(pl.len());
                 payload[..n].copy_from_slice(&pl[..n]);
                 if hdr.event_type == event_type::FILL {
+                    sim.apply_fill(payload);
                     self.tables.borrow_mut().record_fill(hdr, payload);
                 }
                 Ok(true)
             }
             PyExecKind::PythonObj(obj) => Python::attach(|py| {
-                let res = obj
-                    .call_method0(py, "poll_result")
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                let res = capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method0(py, "poll_result"),
+                )?;
                 if res.is_none(py) {
                     return Ok(false);
                 }
                 let (ts, seq, stream_id, ev_type, flags, data): (i64, u64, u32, u16, u16, Vec<u8>) =
-                    res.extract(py).map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                    capture_py_port_err(&self.last_py_err, ERR_PORT_FAILURE, res.extract(py))?;
                 *header = EventHeader {
                     timestamp_ns: ts,
                     sequence_id: seq,
@@ -1024,7 +1146,11 @@ impl ExecutionPort for PyExecPortAdapter {
     }
 
     fn capture_state(&self, out: &mut [u8]) -> Result<usize, PortError> {
-        match &self.kind {
+        let kind = self
+            .kind
+            .try_borrow()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &*kind {
             PyExecKind::Native(sim) => {
                 let count = sim.pending.len() as u64;
                 if out.len() < 8 {
@@ -1037,10 +1163,13 @@ impl ExecutionPort for PyExecPortAdapter {
                 if !obj.bind(py).hasattr("capture_state").unwrap_or(false) {
                     return Ok(0);
                 }
-                let res = obj
-                    .call_method0(py, "capture_state")
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))?;
-                let bytes: Vec<u8> = res.extract(py).map_err(|_| PortError(ERR_PORT_FAILURE))?;
+                let res = capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method0(py, "capture_state"),
+                )?;
+                let bytes: Vec<u8> =
+                    capture_py_port_err(&self.last_py_err, ERR_PORT_FAILURE, res.extract(py))?;
                 if bytes.len() > out.len() {
                     return Err(PortError(ERR_PORT_FAILURE));
                 }
@@ -1051,7 +1180,11 @@ impl ExecutionPort for PyExecPortAdapter {
     }
 
     fn validate_state(&self, state: &[u8]) -> Result<(), PortError> {
-        match &self.kind {
+        let kind = self
+            .kind
+            .try_borrow()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &*kind {
             PyExecKind::Native(_) => {
                 if state.len() >= 8 {
                     Ok(())
@@ -1063,15 +1196,22 @@ impl ExecutionPort for PyExecPortAdapter {
                 if !obj.bind(py).hasattr("validate_state").unwrap_or(false) {
                     return Ok(());
                 }
-                obj.call_method1(py, "validate_state", (PyBytes::new(py, state),))
-                    .map(|_| ())
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(py, "validate_state", (PyBytes::new(py, state),)),
+                )
+                .map(|_| ())
             }),
         }
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), PortError> {
-        match &mut self.kind {
+        let mut kind = self
+            .kind
+            .try_borrow_mut()
+            .map_err(|_| PortError(ERR_REENTRANT))?;
+        match &mut *kind {
             PyExecKind::Native(sim) => {
                 if state.len() < 8 {
                     return Err(PortError(ERR_PORT_FAILURE));
@@ -1083,9 +1223,12 @@ impl ExecutionPort for PyExecPortAdapter {
                 if !obj.bind(py).hasattr("restore_state").unwrap_or(false) {
                     return Ok(());
                 }
-                obj.call_method1(py, "restore_state", (PyBytes::new(py, state),))
-                    .map(|_| ())
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(py, "restore_state", (PyBytes::new(py, state),)),
+                )
+                .map(|_| ())
             }),
         }
     }
@@ -1099,6 +1242,7 @@ enum PyTraceKind {
 
 struct PyTraceSinkAdapter {
     kind: PyTraceKind,
+    last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
 impl TraceSink for PyTraceSinkAdapter {
@@ -1114,13 +1258,16 @@ impl TraceSink for PyTraceSinkAdapter {
                 .map_err(|_| PortError(ERR_REENTRANT))?
                 .write_header(header),
             PyTraceKind::PythonObj(obj) => Python::attach(|py| {
-                obj.call_method1(
-                    py,
-                    "write_header",
-                    (PyBytes::new(py, &header.to_le_bytes()),),
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(
+                        py,
+                        "write_header",
+                        (PyBytes::new(py, &header.to_le_bytes()),),
+                    ),
                 )
                 .map(|_| ())
-                .map_err(|_| PortError(ERR_PORT_FAILURE))
             }),
         }
     }
@@ -1133,9 +1280,12 @@ impl TraceSink for PyTraceSinkAdapter {
                 .map_err(|_| PortError(ERR_REENTRANT))?
                 .write(record),
             PyTraceKind::PythonObj(obj) => Python::attach(|py| {
-                obj.call_method1(py, "write", (PyBytes::new(py, &record.to_le_bytes()),))
-                    .map(|_| ())
-                    .map_err(|_| PortError(ERR_PORT_FAILURE))
+                capture_py_port_err(
+                    &self.last_py_err,
+                    ERR_PORT_FAILURE,
+                    obj.call_method1(py, "write", (PyBytes::new(py, &record.to_le_bytes()),)),
+                )
+                .map(|_| ())
             }),
         }
     }
@@ -1143,6 +1293,7 @@ impl TraceSink for PyTraceSinkAdapter {
 
 struct PySnapPortAdapter {
     obj: Py<PyAny>,
+    last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
 impl SnapshotPort for PySnapPortAdapter {
@@ -1153,14 +1304,16 @@ impl SnapshotPort for PySnapPortAdapter {
         event_count: u64,
     ) -> Result<(), PortError> {
         Python::attach(|py| {
-            self.obj
-                .call_method1(
+            capture_py_port_err(
+                &self.last_py_err,
+                ERR_SNAPSHOT_IO,
+                self.obj.call_method1(
                     py,
                     "store",
                     (PyBytes::new(py, blob), logical_time_ns, event_count),
-                )
-                .map(|_| ())
-                .map_err(|_| PortError(ERR_SNAPSHOT_IO))
+                ),
+            )
+            .map(|_| ())
         })
     }
 }
@@ -1280,9 +1433,112 @@ struct PyStrategyAdapter {
     obj: Py<PyAny>,
     lease: ViewLease,
     arena_box: Rc<ArenaBufferBox>,
+    exec_kind: Rc<RefCell<PyExecKind>>,
     last_py_err: Rc<RefCell<Option<PyErr>>>,
     leaked_buffer: Rc<Cell<bool>>,
     tables: Rc<RefCell<ResultTables>>,
+}
+
+impl PyStrategyAdapter {
+    fn sync_arena_from_core(&self, src: &[u8]) {
+        let dst = unsafe { &mut *self.arena_box.bytes.get() };
+        if dst.len() != src.len() {
+            dst.resize(src.len(), 0);
+        }
+        dst.copy_from_slice(src);
+    }
+
+    fn sync_arena_to_core(&self, dst: &mut [u8]) {
+        let src = unsafe { &*self.arena_box.bytes.get() };
+        if src.len() == dst.len() {
+            dst.copy_from_slice(src);
+        }
+    }
+
+    /// `memoryview` リーク時は旧バッファを切り離し、以後の Rust 書換による UB を防ぐ（#37）。
+    fn isolate_leaked_arena(&mut self) {
+        let len = unsafe { (*self.arena_box.bytes.get()).len() };
+        self.arena_box = Rc::new(ArenaBufferBox {
+            bytes: UnsafeCell::new(vec![0u8; len]),
+            active_exports: Cell::new(0),
+        });
+    }
+
+    fn query_equity_snapshot(&self, py: Python<'_>) -> PyResult<(i64, i64)> {
+        let kind = self
+            .exec_kind
+            .try_borrow()
+            .map_err(|_| ReentrantError::new_err("Execution port reentrant borrow"))?;
+        match &*kind {
+            PyExecKind::Native(sim) => Ok(sim.equity_snapshot()),
+            PyExecKind::PythonObj(obj) => {
+                if !obj.bind(py).hasattr("equity_snapshot").unwrap_or(false) {
+                    return Ok((0, 0));
+                }
+                obj.call_method0(py, "equity_snapshot")?.extract(py)
+            }
+        }
+    }
+
+    fn record_equity_row(&self, now_ns: i64, event_count: u64, cash: i64, pos_val: i64) {
+        let mut t = self.tables.borrow_mut();
+        t.eq_ts.push(now_ns);
+        t.eq_count.push(event_count);
+        t.eq_cash.push(cash);
+        t.eq_pos.push(pos_val);
+        t.eq_total.push(cash.saturating_add(pos_val));
+    }
+
+    fn build_callback_args(
+        &self,
+        py: Python<'_>,
+        context: &mut Context<'_>,
+        event: EventRecord<'_>,
+        prng_copy: &mut Prng,
+        submit_ptr: *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
+        token: &ViewToken,
+    ) -> PyResult<(Py<PyStrategyContext>, Py<PyEventRecordView>)> {
+        let mut hist_records = Vec::with_capacity(context.history().len());
+        for i in 0..context.history().len() {
+            if let Some(rec) = context.history().get(i) {
+                hist_records.push((rec.header, rec.payload.to_vec()));
+            }
+        }
+        let py_hist = Py::new(
+            py,
+            PyHistoryView {
+                records: hist_records,
+                token: token.clone(),
+            },
+        )?;
+        let py_arena = Py::new(
+            py,
+            PyStrategyArenaView {
+                backing: Rc::clone(&self.arena_box),
+                token: token.clone(),
+            },
+        )?;
+        let py_event = Py::new(
+            py,
+            PyEventRecordView {
+                header: event.header,
+                payload: event.payload.to_vec(),
+                token: token.clone(),
+            },
+        )?;
+        let py_ctx = Py::new(
+            py,
+            PyStrategyContext {
+                now_ns: context.now_ns(),
+                history: py_hist,
+                strategy_arena: py_arena,
+                prng_ptr: prng_copy,
+                submit_fn: submit_ptr,
+                token: token.clone(),
+            },
+        )?;
+        Ok((py_ctx, py_event))
+    }
 }
 
 impl Strategy for PyStrategyAdapter {
@@ -1290,90 +1546,25 @@ impl Strategy for PyStrategyAdapter {
         let mut status: StrategyStatus = 0;
         let panic_res = catch_unwind(AssertUnwindSafe(|| {
             Python::attach(|py| {
-                // `StrategyArena` を一時バッファへ同期し、終了時に戻す（リーク時は UB 防止）。
-                {
-                    let dst = unsafe { &mut *self.arena_box.bytes.get() };
-                    let src = context.strategy_arena();
-                    if dst.len() != src.len() {
-                        dst.resize(src.len(), 0);
-                    }
-                    dst.copy_from_slice(src);
-                }
-
+                self.sync_arena_from_core(context.strategy_arena());
                 let (guard, token) = self.lease.enter();
-                let mut hist_records = Vec::with_capacity(context.history().len());
-                for i in 0..context.history().len() {
-                    if let Some(rec) = context.history().get(i) {
-                        hist_records.push((rec.header, rec.payload.to_vec()));
-                    }
-                }
-                let py_hist = match Py::new(
-                    py,
-                    PyHistoryView {
-                        records: hist_records,
-                        token: token.clone(),
-                    },
-                ) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        *self.last_py_err.borrow_mut() = Some(e);
-                        status = 1;
-                        return;
-                    }
-                };
-                let py_arena = match Py::new(
-                    py,
-                    PyStrategyArenaView {
-                        backing: Rc::clone(&self.arena_box),
-                        token: token.clone(),
-                    },
-                ) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        *self.last_py_err.borrow_mut() = Some(e);
-                        status = 1;
-                        return;
-                    }
-                };
-                let py_event = match Py::new(
-                    py,
-                    PyEventRecordView {
-                        header: event.header,
-                        payload: event.payload.to_vec(),
-                        token: token.clone(),
-                    },
-                ) {
-                    Ok(ev) => ev,
-                    Err(e) => {
-                        *self.last_py_err.borrow_mut() = Some(e);
-                        status = 1;
-                        return;
-                    }
-                };
-
                 let now_ns = context.now_ns();
+                let event_count = context.processed_event_count();
                 let mut prng_copy = context.rng().clone();
+                let prng_ptr: *mut Prng = &mut prng_copy;
                 let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
-                let submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32 = &mut submit_closure;
-                let submit_ptr: *mut dyn FnMut(&Action<'_>) -> i32 = unsafe {
-                    std::mem::transmute::<
-                        *mut dyn FnMut(&Action<'_>) -> i32,
-                        *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
-                    >(submit_dyn)
-                };
-                let py_ctx = match Py::new(
+                let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
+                let (py_ctx, py_event) = match self.build_callback_args(
                     py,
-                    PyStrategyContext {
-                        now_ns,
-                        history: py_hist,
-                        strategy_arena: py_arena,
-                        prng_ptr: &mut prng_copy,
-                        submit_fn: submit_ptr,
-                        token: token.clone(),
-                    },
+                    context,
+                    event,
+                    &mut prng_copy,
+                    submit_ptr,
+                    &token,
                 ) {
-                    Ok(c) => c,
+                    Ok(args) => args,
                     Err(e) => {
+                        drop(guard);
                         *self.last_py_err.borrow_mut() = Some(e);
                         status = 1;
                         return;
@@ -1383,34 +1574,42 @@ impl Strategy for PyStrategyAdapter {
                 let call_res = self.obj.call_method1(py, "on_event", (py_ctx, py_event));
                 // ViewGuard を明示的に drop し、残存エクスポートを確認する。
                 drop(guard);
-                *context.rng() = prng_copy;
-                {
-                    let src = unsafe { &*self.arena_box.bytes.get() };
-                    let dst = context.strategy_arena();
-                    if src.len() == dst.len() {
-                        dst.copy_from_slice(src);
-                    }
-                }
+                let _ = prng_ptr;
                 if self.arena_box.active_exports.get() > 0 {
+                    // #37: 仕様上「状態変化なし（Poisoned にしない）」のため status=0 を返し、
+                    // リーク中のバッファを切り離した上で Python 境界で RuntimeError を送出する。
+                    self.isolate_leaked_arena();
                     self.leaked_buffer.set(true);
-                    status = 2;
                     return;
                 }
+
+                *context.rng() = prng_copy;
+                self.sync_arena_to_core(context.strategy_arena());
+
                 match call_res {
-                    Ok(ret) => {
-                        let code = ret.extract::<u32>(py).unwrap_or(0);
-                        status = code;
-                    }
+                    Ok(ret) => match extract_strategy_status(py, ret) {
+                        Ok(code) => status = code,
+                        Err(e) => {
+                            *self.last_py_err.borrow_mut() = Some(e);
+                            status = 1;
+                        }
+                    },
                     Err(e) => {
                         *self.last_py_err.borrow_mut() = Some(e);
                         status = 1;
                     }
                 }
-                self.tables.borrow_mut().eq_ts.push(now_ns);
-                self.tables.borrow_mut().eq_count.push(1);
-                self.tables.borrow_mut().eq_cash.push(0);
-                self.tables.borrow_mut().eq_pos.push(0);
-                self.tables.borrow_mut().eq_total.push(0);
+                if status == 0 {
+                    match self.query_equity_snapshot(py) {
+                        Ok((cash, pos_val)) => {
+                            self.record_equity_row(now_ns, event_count, cash, pos_val);
+                        }
+                        Err(e) => {
+                            *self.last_py_err.borrow_mut() = Some(e);
+                            status = 1;
+                        }
+                    }
+                }
             });
         }));
         if let Err(payload) = panic_res {
@@ -1469,41 +1668,46 @@ impl PyKernel {
         strategy: Py<PyAny>,
         trace_sink: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let last_py_err = Rc::new(RefCell::new(None));
+        let leaked_buffer = Rc::new(Cell::new(false));
         let mut feed_adapters = Vec::with_capacity(feeds.len()?);
         for i in 0..feeds.len()? {
             let item = feeds.get_item(i)?;
             if let Ok(native) = item.extract::<PyRef<'_, PyInMemoryMarketFeed>>() {
                 feed_adapters.push(PyFeedPortAdapter {
                     kind: PyFeedKind::Native(native.clone()),
+                    last_py_err: Rc::clone(&last_py_err),
                 });
             } else {
                 feed_adapters.push(PyFeedPortAdapter {
                     kind: PyFeedKind::PythonObj(item.unbind()),
+                    last_py_err: Rc::clone(&last_py_err),
                 });
             }
         }
         let tables = Rc::new(RefCell::new(ResultTables::default()));
-        let exec_kind =
+        let exec_kind_val =
             if let Ok(native) = execution.bind(py).extract::<PyRef<'_, PySimExecution>>() {
                 PyExecKind::Native(native.clone())
             } else {
                 PyExecKind::PythonObj(execution)
             };
+        let exec_kind = Rc::new(RefCell::new(exec_kind_val));
         let exec_adapter = PyExecPortAdapter {
-            kind: exec_kind,
+            kind: Rc::clone(&exec_kind),
             tables: Rc::clone(&tables),
+            last_py_err: Rc::clone(&last_py_err),
         };
         let arena_len = usize::try_from(config.inner.strategy_arena_size).unwrap_or(0);
         let arena_box = Rc::new(ArenaBufferBox {
             bytes: UnsafeCell::new(vec![0u8; arena_len]),
             active_exports: Cell::new(0),
         });
-        let last_py_err = Rc::new(RefCell::new(None));
-        let leaked_buffer = Rc::new(Cell::new(false));
         let strat_adapter = PyStrategyAdapter {
             obj: strategy,
             lease: ViewLease::new(),
             arena_box,
+            exec_kind,
             last_py_err: Rc::clone(&last_py_err),
             leaked_buffer: Rc::clone(&leaked_buffer),
             tables: Rc::clone(&tables),
@@ -1518,7 +1722,10 @@ impl PyKernel {
                 }
             }
         };
-        let trace_adapter = PyTraceSinkAdapter { kind: trace_kind };
+        let trace_adapter = PyTraceSinkAdapter {
+            kind: trace_kind,
+            last_py_err: Rc::clone(&last_py_err),
+        };
         let kernel = Kernel::create_multi_with_trace(
             config.inner,
             feed_adapters,
@@ -1526,7 +1733,10 @@ impl PyKernel {
             strat_adapter,
             trace_adapter,
         )
-        .map_err(|code| map_error_code(py, code, 0, None))?;
+        .map_err(|code| {
+            let cause = last_py_err.borrow_mut().take();
+            map_error_code(py, code, 0, cause)
+        })?;
         Ok(Self {
             kernel: Some(kernel),
             last_py_err,
@@ -1548,6 +1758,8 @@ impl PyKernel {
 
     fn step(&self, py: Python<'_>) -> PyResult<PyStepResult> {
         let k = self.kernel_ref()?;
+        let _ = self.last_py_err.borrow_mut().take();
+        self.leaked_buffer.set(false);
         let outcome = catch_unwind(AssertUnwindSafe(|| k.step()));
         match outcome {
             Ok(res) => self.handle_step_outcome(py, res),
@@ -1564,15 +1776,30 @@ impl PyKernel {
         if matches!(max_events, Some(0)) {
             return Err(PyValueError::new_err("max_events must be >= 1 or None"));
         }
-        let limit = RunLimit {
-            max_events: max_events.unwrap_or(0),
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| k.run(limit)));
-        match outcome {
-            Ok(res) => self.handle_step_outcome(py, res),
-            Err(_) => {
-                k.poison();
-                Err(map_error_code(py, ERR_PANIC, 0, None))
+        let _ = self.last_py_err.borrow_mut().take();
+        self.leaked_buffer.set(false);
+        let mut steps = 0u64;
+        loop {
+            let outcome = catch_unwind(AssertUnwindSafe(|| k.run(RunLimit { max_events: 1 })));
+            let res = match outcome {
+                Ok(res) => res,
+                Err(_) => {
+                    k.poison();
+                    return Err(map_error_code(py, ERR_PANIC, 0, None));
+                }
+            };
+            if self.leaked_buffer.get() {
+                return self.handle_step_outcome(py, res);
+            }
+            if res.status < 0 || res.status == STEP_FINISHED || res.status == RUN_SNAPSHOT_REQUESTED
+            {
+                return self.handle_step_outcome(py, res);
+            }
+            steps = steps.saturating_add(1);
+            if let Some(limit) = max_events
+                && steps >= limit
+            {
+                return self.handle_step_outcome(py, res);
             }
         }
     }
@@ -1598,13 +1825,7 @@ impl PyKernel {
         });
         let mut prng = Prng::from_seed(1);
         let mut noop_submit = |_action: &Action<'_>| OK;
-        let submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32 = &mut noop_submit;
-        let submit_ptr: *mut dyn FnMut(&Action<'_>) -> i32 = unsafe {
-            std::mem::transmute::<
-                *mut dyn FnMut(&Action<'_>) -> i32,
-                *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
-            >(submit_dyn)
-        };
+        let submit_ptr = unsafe { erase_submit_lifetime(&mut noop_submit) };
 
         for chunk in timestamps.chunks(batch_size) {
             let (guard, token) = lease.enter();
@@ -1694,12 +1915,17 @@ impl PyKernel {
 
     fn capture(&self, py: Python<'_>, snapshot_port: Py<PyAny>) -> PyResult<()> {
         let k = self.kernel_ref()?;
-        let mut adapter = PySnapPortAdapter { obj: snapshot_port };
+        let _ = self.last_py_err.borrow_mut().take();
+        let mut adapter = PySnapPortAdapter {
+            obj: snapshot_port,
+            last_py_err: Rc::clone(&self.last_py_err),
+        };
         let rc = k.capture(&mut adapter);
         if rc == OK {
             Ok(())
         } else {
-            Err(map_error_code(py, rc, 0, None))
+            let cause = self.last_py_err.borrow_mut().take();
+            Err(map_error_code(py, rc, 0, cause))
         }
     }
 
@@ -1708,11 +1934,13 @@ impl PyKernel {
         if blob.is_empty() {
             return Err(PyValueError::new_err("snapshot blob cannot be empty"));
         }
+        let _ = self.last_py_err.borrow_mut().take();
         let rc = k.restore(blob);
         if rc == OK {
             Ok(())
         } else {
-            Err(map_error_code(py, rc, 0, None))
+            let cause = self.last_py_err.borrow_mut().take();
+            Err(map_error_code(py, rc, 0, cause))
         }
     }
 

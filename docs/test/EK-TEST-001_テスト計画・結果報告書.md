@@ -5,9 +5,9 @@ document_number: "EK-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "1.0"
+version: "1.1"
 created_at: "2026-11-26"
-updated_at: "2026-11-28"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Deterministic Event Kernelの受け入れ条件（AC-01〜AC-08）、FFI検証スパイク（V-01〜V-06）、詳細設計・データ構造・外部契約の機能テスト要件に対するテスト計画・基準機・実行結果・証跡を管理するため"
@@ -141,6 +141,7 @@ related_documents:
 | RUN-003 | 2026-11-27 | xzyozi（macOS ARM64 / Ubuntu GitHub Actions） | `cargo test --workspace --locked`、`cbindgen` 差分/C構文、`maturin build/develop`、`pytest bindings/python/tests`、`ruff`/`mypy`、`cargo +nightly miri test` | `core/` 56件 + `core-capi/` 2件 + Python FFI 6件（`V-01`〜`V-06`）+ Miri 15件 **すべて合格（0失敗・UB 0件）**。`QG-007`/`009`/`012`/`013` 整備完了 | PR #16 / ローカル実行ログ |
 | RUN-004 | 2026-11-28 | xzyozi（macOS ARM64 / GitHub Actions Ubuntu & Windows） | PR #25 全12チェック（`audit.yml`/`bench.yml`/`miri.yml`/Windows FFI）、`cargo clippy`/`test --workspace --locked`（`adapters/` 追加後）、`pytest bindings/python/tests` | `core/` 56件 + `core-capi/` 2件 + `adapters/` 3件（`TC-016`・Parquet/CSV/Binary）+ Python 7件 **全合格（0失敗）**。`cargo audit`・リモート Miri・Windows FFI も合格 | PR #25 / PR #26 |
 | RUN-005 | 2026-11-28 | xzyozi（macOS ARM64 Apple M3 / Rust 1.97.1 & CI `ubuntu-latest`） | `cargo bench --locked -p event-kernel-core --bench step_throughput`、`bench.yml`（PR #25） | Apple M3 `2-stream+trace+xxh3(10k)` 中央値 **53,974,888 events/s**、CI x86_64 中央値 **52,693,705 events/s**（`OPEN-06` 確定・`TC-017` 正式 Pass） | 本ブランチ実行ログ / PR #25 |
+| RUN-006 | 2026-12-01 | xzyozi（macOS ARM64 / ローカル） | `cargo clippy`、`cargo test --workspace --locked`、`maturin develop`、`pytest bindings/python/tests` | `export_equity` 実値化・非整数/`bool`戦略戻り値拒否・`memoryview`保持時非 `Poisoned`・Python ポート例外 `__cause__` 連鎖を実装し全テスト合格 | Issue #34/#36/#37/#38 対応 |
 
 - **総合判定**: **合格（全テスト項目 Pass）**
 - **判定理由**: `core/`（56件）・`core-capi/`（2件）・`adapters/`（3件）・Python 契約テスト（7件）・Miri（15件）・GitHub Actions（Ubuntu/Windows CI・`bench.yml`・`miri.yml`・`audit.yml`）・および確定基準機（`OPEN-06`）上の `TC-017`（NFR-03 5倍以上）まですべて合格し、`EX-001`〜`EX-003` はすべて解除済みとなった。
@@ -183,3 +184,4 @@ related_documents:
 | Rev.0.4 | 2026-11-28 | xzyozi | PR #25（Ubuntu/Windows FFI・`bench.yml`・`miri.yml`・`audit.yml`）および `adapters/` クレート（原子永続化・Parquet/CSV/バイナリ フィード・`TC-016`・`EX-001` 解除・`RUN-004`）を反映（Issue #17/#18）。 |
 | Rev.0.5 | 2026-11-28 | xzyozi | `OPEN-06`（Apple M3 主基準実機 + `ubuntu-latest` x86_64 CI 回帰）確定、`TC-017` 正式 Pass、`EX-003` 解除、`RUN-005` 記録、および `status` を `approved` へ更新（Issue #19/#20）。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | `TC-007` 判定整理およびレビュー指摘に基づく境界・異常系ハードニングテスト追記を反映し、`version: "1.0"` を確定した。 |
+| Rev.1.1 | 2026-12-01 | xzyozi | `export_equity` 実値化、非整数/`bool`戻り値拒否、`memoryview`保持時の状態不変、Python ポート例外 `__cause__` 検証（`RUN-006`）を反映した。 |

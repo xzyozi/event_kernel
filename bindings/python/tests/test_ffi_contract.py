@@ -688,21 +688,51 @@ def test_tc025_v05_qg013_view_guard_lifetime_invalidation() -> None:
     with pytest.raises(RuntimeError):
         _ = retained_views["arena"].tobytes()
 
-    # memoryview リーク検出: release() 忘れ時は RuntimeError
+    # memoryview リーク検出: release() 忘れ時は RuntimeError だが Poisoned にはしない (#37)
     leaked_mvs: list[memoryview] = []
 
     class _LeakingMvStrategy:
+        def __init__(self, leak_once: bool = True) -> None:
+            self.leak_once = leak_once
+            self.calls = 0
+
         def on_event(self, ctx: StrategyContext, event: EventRecordView) -> int:
-            leaked_mvs.append(memoryview(ctx.strategy_arena))
+            self.calls += 1
+            if not self.leak_once or self.calls == 1:
+                leaked_mvs.append(memoryview(ctx.strategy_arena))
             return 0
 
     k_leak = ek.Kernel(cfg, [ek.InMemoryMarketFeed([100])], ek.SimExecution(), _LeakingMvStrategy())
     try:
         with pytest.raises(RuntimeError):
             k_leak.step()
+        assert k_leak.state() == "Ready"
     finally:
         for mv in leaked_mvs:
             mv.release()
+        leaked_mvs.clear()
+    assert k_leak.run().status == ek.StepStatus.FINISHED
+    assert k_leak.state() == "Finished"
+
+    # run() 途中のリークでも後続イベントへ進まず停止し、Ready のまま継続できること
+    k_run_leak = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([100, 200])],
+        ek.SimExecution(),
+        _LeakingMvStrategy(leak_once=True),
+    )
+    try:
+        with pytest.raises(RuntimeError):
+            k_run_leak.run()
+        assert k_run_leak.state() == "Ready"
+    finally:
+        for mv in leaked_mvs:
+            mv.release()
+        leaked_mvs.clear()
+    next_res = k_run_leak.step()
+    assert next_res.status == ek.OK
+    assert next_res.now_ns == 200
+    assert k_run_leak.run().status == ek.StepStatus.FINISHED
 
     # バッチビュー (EventBatchView) もコールバック終了後に無効化されること
     retained_batches: list[EventBatchView] = []
@@ -776,5 +806,131 @@ def test_tc016_python_disk_snapshot_and_trace_adapters(tmp_path: Path) -> None:
         direct_sink.write(b"\x00" * 41)
     with pytest.raises(ek.PortFailureError):
         direct_sink.write(b"\x00" * 16)
+
+
+def test_export_equity_values_custom_exec_and_failure_exclusion() -> None:
+    cfg = ek.KernelConfig(history_ring_len=16, arena_size=4096, strategy_arena_size=128)
+    kernel = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([100, 200, 300])],
+        ek.SimExecution(delay_ns=5, initial_cash=10_000),
+        _SubmitActionStrategy(),
+    )
+    assert kernel.run().status == ek.StepStatus.FINISHED
+    eq_dict = pa.RecordBatchReader.from_stream(kernel.export_equity()).read_all().to_pydict()
+    # ActionArrival (2, 5, 8) では戦略を呼ばないため、評価時点の processed_event_count は 1,3,4,6,7,9
+    assert eq_dict["event_count"] == [1, 3, 4, 6, 7, 9]
+    assert eq_dict["cash"][0] == 10_000
+    assert eq_dict["position_value"][0] == 0
+    assert eq_dict["total_equity"][0] == 10_000
+    assert any(c < 10_000 and pv > 0 for c, pv in zip(eq_dict["cash"], eq_dict["position_value"]))
+    for c, pv, tot in zip(eq_dict["cash"], eq_dict["position_value"], eq_dict["total_equity"]):
+        assert tot == c + pv
+
+    class _CustomEquityExec:
+        def __init__(self) -> None:
+            self.step_no = 0
+
+        def on_arrival(self, _hdr: Any, _pl: bytes, _rnd: int) -> None:
+            pass
+
+        def on_market_event(self, _hdr: Any, _pl: bytes, _hlen: int, _rnd: int) -> None:
+            self.step_no += 1
+
+        def poll_result(self) -> None:
+            return None
+
+        def equity_snapshot(self) -> tuple[int, int]:
+            return (5000 + self.step_no * 100, self.step_no * 25)
+
+    class _FailSecondStrategy:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def on_event(self, _ctx: StrategyContext, _event: EventRecordView) -> int:
+            self.n += 1
+            if self.n == 2:
+                raise ValueError("fail second")
+            return 0
+
+    k_custom = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([10, 20])],
+        _CustomEquityExec(),
+        _FailSecondStrategy(),
+    )
+    assert k_custom.step().status == ek.OK
+    with pytest.raises(ek.StrategyFailureError):
+        k_custom.step()
+    custom_eq = pa.RecordBatchReader.from_stream(k_custom.export_equity()).read_all().to_pydict()
+    assert custom_eq["event_count"] == [1]
+    assert custom_eq["cash"] == [5100]
+    assert custom_eq["position_value"] == [25]
+    assert custom_eq["total_equity"] == [5125]
+
+
+@pytest.mark.parametrize(
+    "bad_return",
+    [-1, "err", 1.5, None, True, False, 2**40],
+)
+def test_python_strategy_rejects_non_integer_and_bool_returns(bad_return: Any) -> None:
+    cfg = ek.KernelConfig(history_ring_len=8, arena_size=4096, strategy_arena_size=64)
+
+    class _BadReturnStrategy:
+        def on_event(self, _ctx: StrategyContext, _event: EventRecordView) -> Any:
+            return bad_return
+
+    kernel = ek.Kernel(cfg, [ek.InMemoryMarketFeed([100])], ek.SimExecution(), _BadReturnStrategy())
+    with pytest.raises(ek.StrategyFailureError) as exc_info:
+        kernel.step()
+    assert isinstance(exc_info.value.__cause__, (TypeError, OverflowError))
+    assert kernel.state() == "Poisoned"
+
+
+def test_python_port_exceptions_preserve_cause() -> None:
+    cfg = ek.KernelConfig(history_ring_len=8, arena_size=4096, strategy_arena_size=64)
+
+    class _BrokenFeed:
+        def peek_next_timestamp(self) -> int:
+            return 100
+
+        def pop_next(self) -> Any:
+            raise ValueError("feed pop failed")
+
+    class _NoopStrat:
+        def on_event(self, _ctx: StrategyContext, _event: EventRecordView) -> int:
+            return 0
+
+    with pytest.raises(ek.PortFailureError) as feed_exc:
+        ek.Kernel(cfg, [_BrokenFeed()], ek.SimExecution(), _NoopStrat())
+    assert isinstance(feed_exc.value.__cause__, ValueError)
+
+    class _MidRunBrokenFeed:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def peek_next_timestamp(self) -> int:
+            return 100 + self.calls * 10
+
+        def pop_next(self) -> tuple[int, int, int, int, int, bytes]:
+            self.calls += 1
+            if self.calls >= 2:
+                raise RuntimeError("mid-run feed failure")
+            return (100, 1, 0, 1, 0, b"")
+
+    k_mid = ek.Kernel(cfg, [_MidRunBrokenFeed()], ek.SimExecution(), _NoopStrat())
+    with pytest.raises(ek.PortFailureError) as mid_exc:
+        k_mid.step()
+    assert isinstance(mid_exc.value.__cause__, RuntimeError)
+
+    class _BrokenSnapPort:
+        def store(self, _blob: bytes, _t: int, _n: int) -> None:
+            raise PermissionError("disk readonly")
+
+    k_snap = ek.Kernel(cfg, [ek.InMemoryMarketFeed([100])], ek.SimExecution(), _NoopStrat())
+    k_snap.step()
+    with pytest.raises(ek.SnapshotIoError) as snap_exc:
+        k_snap.capture(_BrokenSnapPort())
+    assert isinstance(snap_exc.value.__cause__, PermissionError)
 
 

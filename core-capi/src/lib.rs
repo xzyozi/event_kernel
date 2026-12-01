@@ -686,6 +686,20 @@ struct CStrategy {
     history_scratch: Vec<EkEventHeader>,
 }
 
+/// # Safety
+/// 呼び出し元（コールバック終了時）が `EkActionContext` を確実に破棄し、
+/// 返された生ポインタが元の `submit_dyn` の生存期間を超えて参照されないこと。
+unsafe fn erase_submit_lifetime(
+    submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32,
+) -> *mut (dyn FnMut(&Action<'_>) -> i32 + 'static) {
+    unsafe {
+        core::mem::transmute::<
+            *mut dyn FnMut(&Action<'_>) -> i32,
+            *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
+        >(submit_dyn)
+    }
+}
+
 impl Strategy for CStrategy {
     fn on_event(
         &mut self,
@@ -719,13 +733,7 @@ impl Strategy for CStrategy {
         };
         let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
         // 安全注記: `action_ctx` と `c_prng` はコールバック終了時に直ちに無効となり外へ持ち出せない。
-        let submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32 = &mut submit_closure;
-        let submit_ptr: *mut dyn FnMut(&Action<'_>) -> i32 = unsafe {
-            core::mem::transmute::<
-                *mut dyn FnMut(&Action<'_>) -> i32,
-                *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
-            >(submit_dyn)
-        };
+        let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
         let mut action_ctx = EkActionContext {
             submit_fn: submit_ptr,
         };
