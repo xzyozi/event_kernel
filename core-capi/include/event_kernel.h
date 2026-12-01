@@ -379,7 +379,7 @@ typedef struct EkStrategyVTable {
      */
     void *user_data;
     /**
-     * イベント配送コールバック。0は正常、1以上は戦略異常、負値は境界エラーコード相当。
+     * イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
      */
     uint32_t (*on_event)(void *user_data,
                          const struct EkStrategyCtx *ctx,
