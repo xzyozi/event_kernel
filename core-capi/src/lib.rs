@@ -404,7 +404,7 @@ pub struct EkTraceVTable {
 pub struct EkStrategyVTable {
     /// コールバック側ユーザーデータ。
     pub user_data: *mut c_void,
-    /// イベント配送コールバック。0は正常、1以上は戦略異常、負値は境界エラーコード相当。
+    /// イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
     pub on_event: Option<
         unsafe extern "C-unwind" fn(
             user_data: *mut c_void,
