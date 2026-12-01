@@ -77,6 +77,7 @@ pub struct Action<'a> {
 /// 戦略へ渡す `Context`（EK-DD-001 2.3節 F-010）。コールバック中だけ有効。
 pub struct Context<'a> {
     now_ns: i64,
+    processed_event_count: u64,
     history: HistoryView<'a>,
     strategy_arena: &'a mut [u8],
     rng: &'a mut Prng,
@@ -88,6 +89,11 @@ impl Context<'_> {
     /// 現在の論理時刻。
     pub fn now_ns(&self) -> i64 {
         self.now_ns
+    }
+
+    /// 評価時点の累計処理イベント数（現在処理中のイベントを含む）。
+    pub fn processed_event_count(&self) -> u64 {
+        self.processed_event_count
     }
 
     /// 履歴ウィンドウ。市場イベントの通知では、今のイベントを含む。
@@ -507,6 +513,25 @@ fn intake<F: EventFeedPort>(
     Ok(true)
 }
 
+/// スナップショットセクション内の1イベント（ヘッダ+ペイロード）を読み出す。
+fn decode_snapshot_record(
+    section: &[u8],
+    offset: usize,
+    record_size: usize,
+) -> Option<(EventHeader, &[u8])> {
+    let end = offset.checked_add(record_size)?;
+    let rec = section.get(offset..end)?;
+    let header = read_event_header(rec).ok()?;
+    let payload = rec.get(EventHeader::SIZE..record_size)?;
+    Some((header, payload))
+}
+
+/// スナップショットリスト先頭の8バイト長（u64 LE）を読み出す。
+fn decode_section_count(section: &[u8]) -> Option<usize> {
+    let bytes: [u8; 8] = section.get(0..8)?.try_into().ok()?;
+    usize::try_from(u64::from_le_bytes(bytes)).ok()
+}
+
 impl<F, E, S, T> Inner<F, E, S, T>
 where
     F: EventFeedPort,
@@ -607,6 +632,9 @@ where
             Ok(p) => p,
             Err(code) => return code,
         };
+        if self.arena.len() != parsed.state_arena.len() {
+            return ERR_SNAPSHOT_MISMATCH;
+        }
         for (feed_idx, feed) in self.feeds.iter().enumerate() {
             let Ok(token) = feed_token_at(parsed.feed_states, feed_idx) else {
                 return ERR_SNAPSHOT_INVALID;
@@ -640,37 +668,45 @@ where
         self.next_action_sequence_id = parsed.next_action_sequence_id;
         self.last_event_flags = 0;
         self.rng = Prng::from_state(parsed.prng_state);
-        if self.arena.len() != parsed.state_arena.len() {
-            self.state = HandleState::Poisoned;
-            return ERR_PANIC;
-        }
         self.arena.copy_from_slice(parsed.state_arena);
 
         let payload_len = usize::try_from(self.config.payload_record_size).unwrap_or(0);
         let record_size = EventHeader::SIZE + payload_len;
 
-        // `MERGE_HEADS` を復元する。
+        if !self.apply_restore_sections(
+            parsed.merge_heads,
+            parsed.action_queue,
+            parsed.history_ring,
+            record_size,
+        ) {
+            self.state = HandleState::Poisoned;
+            return ERR_PANIC;
+        }
+
+        self.state = HandleState::Ready;
+        OK
+    }
+
+    /// 検証済みセクションから `MERGE_HEADS`・`ACTION_QUEUE`・`HISTORY_RING` を適用する。
+    fn apply_restore_sections(
+        &mut self,
+        merge_heads: &[u8],
+        action_queue: &[u8],
+        history_ring: &[u8],
+        record_size: usize,
+    ) -> bool {
         self.merge.clear();
         let mut pos = 0usize;
         for feed_idx in 0..self.feeds.len() {
-            let present = parsed.merge_heads.get(pos).copied().unwrap_or(0);
+            let present = merge_heads.get(pos).copied().unwrap_or(0);
             pos += 8;
             if present == 1 {
-                let Some(rec) = parsed.merge_heads.get(pos..pos + record_size) else {
-                    self.state = HandleState::Poisoned;
-                    return ERR_PANIC;
-                };
-                let Ok(header) = read_event_header(rec) else {
-                    self.state = HandleState::Poisoned;
-                    return ERR_PANIC;
-                };
-                let Some(payload) = rec.get(EventHeader::SIZE..record_size) else {
-                    self.state = HandleState::Poisoned;
-                    return ERR_PANIC;
+                let Some((header, payload)) = decode_snapshot_record(merge_heads, pos, record_size)
+                else {
+                    return false;
                 };
                 let Some((dst_header, dst_payload)) = self.merge.slot_mut(feed_idx) else {
-                    self.state = HandleState::Poisoned;
-                    return ERR_PANIC;
+                    return false;
                 };
                 *dst_header = header;
                 copy_bytes(dst_payload, payload);
@@ -681,63 +717,34 @@ where
             }
         }
 
-        // `ACTION_QUEUE` を復元する。
         self.queue.clear();
-        let action_count = parsed
-            .action_queue
-            .get(0..8)
-            .and_then(|s| s.try_into().ok())
-            .map_or(0usize, |b| {
-                usize::try_from(u64::from_le_bytes(b)).unwrap_or(0)
-            });
+        let Some(action_count) = decode_section_count(action_queue) else {
+            return false;
+        };
         for i in 0..action_count {
-            let off = 8 + i * record_size;
-            let Some(rec) = parsed.action_queue.get(off..off + record_size) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
-            };
-            let Ok(header) = read_event_header(rec) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
-            };
-            let Some(payload) = rec.get(EventHeader::SIZE..record_size) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
+            let Some((header, payload)) =
+                decode_snapshot_record(action_queue, 8 + i * record_size, record_size)
+            else {
+                return false;
             };
             if !self.queue.push_with(header, |dst| copy_bytes(dst, payload)) {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
+                return false;
             }
         }
 
-        // `HISTORY_RING` を復元する（最古から最新の順）。
         self.history.clear();
-        let history_count = parsed
-            .history_ring
-            .get(0..8)
-            .and_then(|s| s.try_into().ok())
-            .map_or(0usize, |b| {
-                usize::try_from(u64::from_le_bytes(b)).unwrap_or(0)
-            });
+        let Some(history_count) = decode_section_count(history_ring) else {
+            return false;
+        };
         for i in 0..history_count {
-            let off = 8 + i * record_size;
-            let Some(rec) = parsed.history_ring.get(off..off + record_size) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
-            };
-            let Ok(header) = read_event_header(rec) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
-            };
-            let Some(payload) = rec.get(EventHeader::SIZE..record_size) else {
-                self.state = HandleState::Poisoned;
-                return ERR_PANIC;
+            let Some((header, payload)) =
+                decode_snapshot_record(history_ring, 8 + i * record_size, record_size)
+            else {
+                return false;
             };
             self.history.push(header, payload);
         }
-
-        self.state = HandleState::Ready;
-        OK
+        true
     }
 
     /// `StrategyArena` の内側の範囲を、`arena` 全体の添字の範囲にする。範囲外なら `None`。
@@ -915,6 +922,7 @@ where
         let Inner {
             config,
             now_ns,
+            processed_event_count,
             next_action_sequence_id,
             rng,
             exec,
@@ -986,6 +994,7 @@ where
                 .unwrap_or_default();
             let mut context = Context {
                 now_ns,
+                processed_event_count: processed_event_count.saturating_add(1),
                 history: HistoryView::new(history),
                 strategy_arena,
                 rng,
