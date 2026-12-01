@@ -2,7 +2,7 @@
 
 決定論的リプレイと先読みバイアス（Look-ahead Bias）の構造的排除を両立させる、イベント駆動カーネル基盤です。
 
-- **リリース**: `v0.1.0`（`core/`・`core-capi/`・`adapters/`・`bindings/python/` 実装および全品質ゲート検証完了、`v0.0.1` は初期 `core/` 縦切り版）
+- **リリース**: `v0.1.1`（`v0.1.0` 以降のバグ修正・C 契約整備・`export_equity` 実値化・Python 境界ハードニング反映）
 - **言語構成**: Rust コア（`core/`、`#![no_std]` + `#![forbid(unsafe_code)]` + 初期化時のみ `alloc`）、C ABI（`core-capi/`）、外部ポートアダプタ（`adapters/`）、Python ホスト連携（`bindings/python/`、PyO3 + Arrow PyCapsule）
 
 ## リポジトリ構成

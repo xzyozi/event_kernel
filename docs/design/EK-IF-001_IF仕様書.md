@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.0"
+version: "1.1"
 created_at: "2026-11-26"
-updated_at: "2026-11-28"
+updated_at: "2026-12-01"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -306,13 +306,13 @@ sequenceDiagram
 | `ERR_POISONED`                  | `KernelPoisonedError(KernelError)`            | `Poisoned` ハンドルへの禁止操作                     | `Poisoned`   |    不可    |
 | `ERR_REENTRANT`                 | `ReentrantError(KernelError)`                 | コールバック中の禁止操作                            | 変化なし     |  条件付き  |
 | `ERR_SNAPSHOT_UNSUPPORTED`      | `SnapshotUnsupportedError(KernelError)`       | 非 seekable フィードまたは最大長超過                | 変化なし     |  条件付き  |
-| `ERR_SNAPSHOT_IO`               | `SnapshotIoError(KernelError)`                | `SnapshotPort::store` / `load` の保存・読込失敗     | 変化なし     |  条件付き  |
-| `ERR_SNAPSHOT_INVALID` / `MISMATCH` | `SnapshotRestoreError(KernelError)`       | 復元時の形式・設定・ポート検証失敗                  | 変化なし     |  条件付き  |
-| `ERR_PORT_FAILURE`              | `PortFailureError(KernelFatalError)`          | ポート I/O 失敗または適用フェーズ失敗               | `Poisoned`   |    不可    |
+| `ERR_SNAPSHOT_IO`               | `SnapshotIoError(KernelError)`                | `SnapshotPort::store` / `load` の保存・読込失敗（Python 例外は `__cause__` 連鎖） | 変化なし | 条件付き |
+| `ERR_SNAPSHOT_INVALID` / `MISMATCH` | `SnapshotRestoreError(KernelError)`       | 復元時の形式・設定・ポート検証失敗（Python 例外は `__cause__` 連鎖） | 変化なし | 条件付き |
+| `ERR_PORT_FAILURE`              | `PortFailureError(KernelFatalError)`          | ポート I/O 失敗または適用フェーズ失敗（Python 例外は `__cause__` 連鎖） | `Poisoned` | 不可 |
 | `ERR_RESULT_OVERFLOW`           | `ResultOverflowError(KernelFatalError)`       | 約定結果によるキュー超過                            | `Poisoned`   |    不可    |
-| `ERR_STRATEGY_FAILURE`          | `StrategyFailureError(KernelFatalError)`      | Python 戦略コールバックでの例外送出（元の例外を `__cause__` 連鎖） | `Poisoned` | 不可 |
+| `ERR_STRATEGY_FAILURE`          | `StrategyFailureError(KernelFatalError)`      | Python 戦略コールバックの例外送出または非整数・`bool`・負数戻り値（元の例外を `__cause__` 連鎖） | `Poisoned` | 不可 |
 | Rust パニック捕捉（`ERR_PANIC`） | `pyo3::PanicException`（または `KernelPanicError`） | Rust 側パニックの境界捕捉                      | `Poisoned`   |    不可    |
-| 無効化後のビューアクセス        | `RuntimeError`                                | `ViewGuard` 無効化後のビュー操作（V-05 / QG-013）   | 変化なし     |    不可    |
+| 無効化後のビューアクセス / `memoryview` 保持 | `RuntimeError`                    | `ViewGuard` 無効化後のビュー操作、またはコールバック外への `memoryview` 保持（V-05 / QG-013） | 変化なし | 不可 |
 
 ---
 
@@ -344,6 +344,11 @@ sequenceDiagram
 | `cash`           | `Int64`  |  必須  |  不可  | 固定小数点現金残高                       |
 | `position_value` | `Int64`  |  必須  |  不可  | 固定小数点評価額                         |
 | `total_equity`   | `Int64`  |  必須  |  不可  | `cash + position_value`（固定小数点総資産） |
+
+- **集計元と記録条件（`bindings/python`）**:
+  - `SimExecution(delay_ns=..., initial_cash=0)` 利用時は、約定（`FILL`）ごとに更新される現金残高・評価額（`position_qty * last_price`）を記録する。
+  - カスタム Python `Execution` オブジェクトでは、任意の `equity_snapshot() -> tuple[int, int]` メソッドが実装されていればその `(cash, position_value)` を取得し、未実装の場合は `(0, 0)` とする。
+  - 戦略コールバックが失敗した場合（`status != 0`、例外送出、または `memoryview` 保持による `RuntimeError`）は、そのイベントの行を `equity_curve` へ追加しない。
 
 #### 4.3.3 状態遷移ログ（`state_transitions`）Arrow スキーマ
 
@@ -423,3 +428,4 @@ sequenceDiagram
 | Rev.0.2 | 2026-11-27 | xzyozi | `EK-DD-001`・`EK-TEST-001` との相互リンクを追加し、`F-011`/`F-012`、`max_total_bytes`、`StepResult.detail`、`ERR_SNAPSHOT_IO`、`payload_record_size >= 16`、`TC-ID` 対応を同期した。 |
 | Rev.0.3 | 2026-11-27 | xzyozi | 実装済み `core/` と整合させ、`capture(SnapshotPort)` 引数・`EkAction.payload_len <= payload_record_size - 8`・`ERR_SNAPSHOT_IO (-14)`（C ABI）・`EkFeedVTable`/`EkExecVTable`/`EkSnapVTable`/`EkTraceVTable`・`EkPrng`・Python `KernelConfig.max_total_bytes`/`init_strategy_arena`/`read_strategy_arena`/`trace_sink`・V-01/IF-003 責務境界を反映した。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | ADR-003 の Accepted 確定、IF-001〜IF-003 の実装・検証済み反映、`DiskSnapshotPort` / `DiskTraceSink` Python 公開 API 追記、および `version: "1.0"`・`status: "approved"` を確定した。 |
+| Rev.1.1 | 2026-12-01 | xzyozi | Python 境界（#34/#36/#37/#38）に合わせて `equity_curve` の集計元と失敗時非追加、`ERR_STRATEGY_FAILURE` の非整数/`bool` 拒否、`memoryview` 保持時の非 `Poisoned` 維持、Python ポート例外の `__cause__` 連鎖を追記した。 |

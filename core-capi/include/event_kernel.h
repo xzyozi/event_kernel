@@ -379,7 +379,7 @@ typedef struct EkStrategyVTable {
      */
     void *user_data;
     /**
-     * イベント配送コールバック。0は正常、1以上は戦略異常、負値は境界エラーコード相当。
+     * イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
      */
     uint32_t (*on_event)(void *user_data,
                          const struct EkStrategyCtx *ctx,
@@ -571,7 +571,8 @@ int32_t ek_kernel_read_strategy_arena(struct EkKernelHandle *handle,
  * ハンドルと確保済みメモリを解放する（F-007）。NULL は無処理で `EK_OK`。
  *
  * # Safety
- * `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドル（かつコールバック外）であること。
+ * `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドルであること。
+ * コールバック内（`Running` 中）で呼ぶと `EK_ERR_REENTRANT` を返し、解放しない。
  */
 int32_t ek_kernel_destroy(struct EkKernelHandle *handle);
 

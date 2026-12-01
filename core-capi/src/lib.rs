@@ -11,9 +11,9 @@ use core::slice;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ek_core::{
-    Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HistoryView,
-    Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult, Strategy,
-    StrategyStatus, TraceHeader, TraceRecord, TraceSink,
+    Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HandleState,
+    HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult,
+    Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
 };
 
 /// C ABI メジャーバージョン。
@@ -404,7 +404,7 @@ pub struct EkTraceVTable {
 pub struct EkStrategyVTable {
     /// コールバック側ユーザーデータ。
     pub user_data: *mut c_void,
-    /// イベント配送コールバック。0は正常、1以上は戦略異常、負値は境界エラーコード相当。
+    /// イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
     pub on_event: Option<
         unsafe extern "C-unwind" fn(
             user_data: *mut c_void,
@@ -686,6 +686,20 @@ struct CStrategy {
     history_scratch: Vec<EkEventHeader>,
 }
 
+/// # Safety
+/// 呼び出し元（コールバック終了時）が `EkActionContext` を確実に破棄し、
+/// 返された生ポインタが元の `submit_dyn` の生存期間を超えて参照されないこと。
+unsafe fn erase_submit_lifetime(
+    submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32,
+) -> *mut (dyn FnMut(&Action<'_>) -> i32 + 'static) {
+    unsafe {
+        core::mem::transmute::<
+            *mut dyn FnMut(&Action<'_>) -> i32,
+            *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
+        >(submit_dyn)
+    }
+}
+
 impl Strategy for CStrategy {
     fn on_event(
         &mut self,
@@ -719,13 +733,7 @@ impl Strategy for CStrategy {
         };
         let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
         // 安全注記: `action_ctx` と `c_prng` はコールバック終了時に直ちに無効となり外へ持ち出せない。
-        let submit_dyn: &mut dyn FnMut(&Action<'_>) -> i32 = &mut submit_closure;
-        let submit_ptr: *mut dyn FnMut(&Action<'_>) -> i32 = unsafe {
-            core::mem::transmute::<
-                *mut dyn FnMut(&Action<'_>) -> i32,
-                *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
-            >(submit_dyn)
-        };
+        let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
         let mut action_ctx = EkActionContext {
             submit_fn: submit_ptr,
         };
@@ -1138,13 +1146,18 @@ pub unsafe extern "C" fn ek_kernel_read_strategy_arena(
 /// ハンドルと確保済みメモリを解放する（F-007）。NULL は無処理で `EK_OK`。
 ///
 /// # Safety
-/// `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドル（かつコールバック外）であること。
+/// `handle` は NULL または `ek_kernel_create` が返し未破棄の有効なハンドルであること。
+/// コールバック内（`Running` 中）で呼ぶと `EK_ERR_REENTRANT` を返し、解放しない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ek_kernel_destroy(handle: *mut EkKernelHandle) -> i32 {
     if handle.is_null() {
         return EK_OK;
     }
     match catch_unwind(AssertUnwindSafe(|| {
+        // Running 中（コールバック内）の解放は use-after-free になるため拒否する（EK-IF-001 2.2節）。
+        if unsafe { &*handle }.kernel.state() == HandleState::Running {
+            return EK_ERR_REENTRANT;
+        }
         let boxed = unsafe { Box::from_raw(handle) };
         let _ = boxed.kernel.destroy_multi_with_trace();
         EK_OK
