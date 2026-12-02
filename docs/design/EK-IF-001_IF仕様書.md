@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.1"
+version: "1.2"
 created_at: "2026-11-26"
-updated_at: "2026-12-01"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -324,6 +324,8 @@ sequenceDiagram
 
 #### 4.3.1 約定履歴（`fills`）Arrow スキーマ
 
+`bindings/python` の `ResultTables::record_fill` は、[EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md) の `Fill`（`event_type = 18`）標準ペイロード配置（`action_id`: `0..8`, `instrument_id`: `8..12`, `side`: `12`, `fill_price`: `16..24`, `fill_qty`: `24..32`, `fee`: `32..40`）に従って以下の列を構築する。
+
 | 列名           | Arrow 型  | 必須性 | NULL可 | 意味・制約                                       |
 | :------------- | :-------- | :----: | :----: | :----------------------------------------------- |
 | `timestamp_ns` | `Int64`   |  必須  |  不可  | 約定確定論理時刻（ナノ秒）                       |
@@ -429,3 +431,4 @@ sequenceDiagram
 | Rev.0.3 | 2026-11-27 | xzyozi | 実装済み `core/` と整合させ、`capture(SnapshotPort)` 引数・`EkAction.payload_len <= payload_record_size - 8`・`ERR_SNAPSHOT_IO (-14)`（C ABI）・`EkFeedVTable`/`EkExecVTable`/`EkSnapVTable`/`EkTraceVTable`・`EkPrng`・Python `KernelConfig.max_total_bytes`/`init_strategy_arena`/`read_strategy_arena`/`trace_sink`・V-01/IF-003 責務境界を反映した。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | ADR-003 の Accepted 確定、IF-001〜IF-003 の実装・検証済み反映、`DiskSnapshotPort` / `DiskTraceSink` Python 公開 API 追記、および `version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-01 | xzyozi | Python 境界（#34/#36/#37/#38）に合わせて `equity_curve` の集計元と失敗時非追加、`ERR_STRATEGY_FAILURE` の非整数/`bool` 拒否、`memoryview` 保持時の非 `Poisoned` 維持、Python ポート例外の `__cause__` 連鎖を追記した。 |
+| Rev.1.2 | 2026-12-03 | xzyozi | 4.3.1節に `EK-DS-001` 2.4節 `Fill` 標準ペイロード配置との対応を追記した（Issue #42）。 |
