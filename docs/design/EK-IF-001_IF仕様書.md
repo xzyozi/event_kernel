@@ -5,7 +5,7 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.2"
+version: "1.3"
 created_at: "2026-11-26"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -236,6 +236,8 @@ flowchart LR
 | `ERR_SNAPSHOT_IO`          | -14   | `SnapshotPort::store` / `load` の保存・読込失敗 | 保存先・権限を確認（カーネル状態は不変）   |  条件付き  |
 | `ERR_PANIC`                | -99   | C 境界でのパニック捕捉（`Poisoned`）            | バグ報告、`restore` または `destroy`       |    不可    |
 
+- **`action_queue_capacity` の推奨サイジング（Issue #45 確定指針）**: アクションキューは `submit_action` が積む `ActionArrival` と `ExecutionPort` が返す結果（`OrderAck` / `Fill`）で共有し、結果用の自動予約枠は持たない。戦略側がキュー満杯（`ERR_QUEUE_FULL`）付近まで滞留させた状態で `poll_result` が結果を返すと `ERR_RESULT_OVERFLOW` で `Poisoned` になるため、初期化時は `最大同時滞留アクション数 + 1 回のステップで返り得る最大結果件数（分割約定・全建玉決済バースト等）` 以上を指定すること（Python `KernelConfig` でも同様）。
+
 ---
 
 ### 4.2 契約（IF-ID: IF-002 `bindings/python` Python 拡張 API）
@@ -432,3 +434,4 @@ sequenceDiagram
 | Rev.1.0 | 2026-11-28 | xzyozi | ADR-003 の Accepted 確定、IF-001〜IF-003 の実装・検証済み反映、`DiskSnapshotPort` / `DiskTraceSink` Python 公開 API 追記、および `version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-01 | xzyozi | Python 境界（#34/#36/#37/#38）に合わせて `equity_curve` の集計元と失敗時非追加、`ERR_STRATEGY_FAILURE` の非整数/`bool` 拒否、`memoryview` 保持時の非 `Poisoned` 維持、Python ポート例外の `__cause__` 連鎖を追記した。 |
 | Rev.1.2 | 2026-12-03 | xzyozi | 4.3.1節に `EK-DS-001` 2.4節 `Fill` 標準ペイロード配置との対応を追記した（Issue #42）。 |
+| Rev.1.3 | 2026-12-03 | xzyozi | 4.1節（4.2節参照）に `action_queue_capacity` の推奨サイジング算出目安と `ERR_RESULT_OVERFLOW` 確定指針を追記した（Issue #45 案B）。 |
