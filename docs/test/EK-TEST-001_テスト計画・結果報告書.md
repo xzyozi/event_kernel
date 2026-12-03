@@ -5,7 +5,7 @@ document_number: "EK-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "1.3"
+version: "1.4"
 created_at: "2026-11-26"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -145,6 +145,7 @@ related_documents:
 | RUN-006 | 2026-12-01 | xzyozi（macOS ARM64 / ローカル） | `cargo clippy`、`cargo test --workspace --locked`、`maturin develop`、`pytest bindings/python/tests` | `export_equity` 実値化・非整数/`bool`戦略戻り値拒否・`memoryview`保持時非 `Poisoned`・Python ポート例外 `__cause__` 連鎖を実装し全テスト合格 | Issue #34/#36/#37/#38 対応 |
 | RUN-007 | 2026-12-03 | xzyozi（macOS ARM64 / ローカル） | `validate_docs.py`、`cargo fmt`/`clippy`/`check_core_attrs.py`、`cargo test --workspace --locked`、`maturin develop`、`pytest bindings/python/tests`、`ruff`/`mypy` | `DS 2.4節` 標準ペイロード配置（`Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill`）定義および `SimExecution` / `SimExecutionAdapter` 整合を検証し、全ワークスペーステスト・Python 16件・文書検証 35件エラー0 合格 | Issue #42 対応 |
 | RUN-008 | 2026-12-03 | xzyozi（macOS ARM64 / ローカル） | `cbindgen` 差分/C構文、`validate_docs.py`、`cargo clippy`/`check_core_attrs.py`/`test --workspace --locked`、`maturin develop`、`pytest`、`ruff`/`mypy` | 通常実行ハイブリッドバッチ (`#43`)・`strategy_event_mask` (`#44`)・スナップショット v2.0・C ABI (`0.2`) を検証し、全ワークスペーステスト・Python 17件・文書検証 35件エラー0 合格 | Issue #43/#44 対応 |
+| RUN-009 | 2026-12-03 | xzyozi（macOS ARM64 / ローカル + PR CI） | `adapters_contract` (`7件`)・`capi_contract` (`5件`)・`test_ffi_contract.py` (`18件`) の異種マルチフィード結合 E2E シナリオ追加実行および `validate_docs.py` / `clippy` / `ruff` / `mypy` | 異種マルチフィード（Parquet/BinarySoA/CSV、Python 標準 64B、C ABI `feed_count=2`）× `SimExecution` × ハイブリッドバッチ × 通知マスク × Snapshot v2.0 復元 × Arrow/Trace 一致を全件 Pass。併せて検出した `run_one_batch` 終端フラッシュ後の新規アクション継続処理漏れを修正 | 結合E2E試験追加 |
 
 - **総合判定**: **合格（全テスト項目 Pass）**
 - **判定理由**: `core/`（56件）・`core-capi/`（2件）・`adapters/`（3件）・Python 契約テスト（7件）・Miri（15件）・GitHub Actions（Ubuntu/Windows CI・`bench.yml`・`miri.yml`・`audit.yml`）・および確定基準機（`OPEN-06`）上の `TC-017`（NFR-03 5倍以上）まですべて合格し、`EX-001`〜`EX-003` はすべて解除済みとなった。
@@ -190,3 +191,4 @@ related_documents:
 | Rev.1.1 | 2026-12-01 | xzyozi | `export_equity` 実値化、非整数/`bool`戻り値拒否、`memoryview`保持時の状態不変、Python ポート例外 `__cause__` 検証（`RUN-006`）を反映した。 |
 | Rev.1.2 | 2026-12-03 | xzyozi | `EK-DS-001` 2.4節標準ペイロード配置追加と `SimExecution`/`SimExecutionAdapter` `Fill` 整合・全フィード 64B 往復検証（`RUN-007`）を追記した（Issue #42）。 |
 | Rev.1.3 | 2026-12-03 | xzyozi | 通常実行ハイブリッドバッチ・`strategy_event_mask`・スナップショット v2.0・C ABI (`0.2`) 検証（`TC-027`, `RUN-008`）を反映した（Issue #43/#44）。 |
+| Rev.1.4 | 2026-12-03 | xzyozi | `adapters`/`core-capi`/Python 全境界に異種マルチフィード・ハイブリッドバッチ・通知マスク・Snapshot v2.0・Arrow/Trace 一致の結合 E2E 試験（`RUN-009`）を追加し、`run_one_batch` 終端フラッシュ時のアクション継続修正を反映した。 |

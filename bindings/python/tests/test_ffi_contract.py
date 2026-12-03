@@ -1120,4 +1120,174 @@ def test_python_batch_execution_subscription_mask_and_snapshot_v2(tmp_path: Path
         ek.KernelConfig(history_ring_len=8, arena_size=4096, strategy_batch_size=0)
 
 
+def test_e2e_python_multifeed_std_payload_batch_mask_arrow_and_snapshot_v2(tmp_path: Path) -> None:
+    class _StdMarketFeed:
+        def __init__(self) -> None:
+            # stream_id=1: (ts, seq, stream_id, event_type, flags, payload)
+            bar_pl = bytearray(64)
+            struct.pack_into("<I", bar_pl, 0, 1)
+            struct.pack_into("<qqqqq", bar_pl, 8, 100, 120, 90, 110, 500)
+
+            book_pl = bytearray(64)
+            struct.pack_into("<IBBH", book_pl, 0, 1, 1, 1, 0b1)
+            struct.pack_into("<qq", book_pl, 8, 10_000, 10)
+
+            tick_pl = bytearray(64)
+            struct.pack_into("<Ib3xqq", tick_pl, 0, 1, -1, 10_500, 3)
+
+            self.rows = [
+                (200, 1, 1, ek.EventType.BAR, 0, bytes(bar_pl)),
+                (300, 2, 1, ek.EventType.BOOK_UPDATE, 1, bytes(book_pl)),  # flags=1 (SNAPSHOT_TRIGGER)
+                (400, 3, 1, ek.EventType.TICK, 0, bytes(tick_pl)),
+            ]
+            self.pos = 0
+
+        def peek_next_timestamp(self) -> int | None:
+            return self.rows[self.pos][0] if self.pos < len(self.rows) else None
+
+        def pop_next(self) -> tuple[int, int, int, int, int, bytes]:
+            row = self.rows[self.pos]
+            self.pos += 1
+            return row
+
+        def position(self) -> tuple[bool, bytes]:
+            return (True, struct.pack("<Q", self.pos))
+
+        def validate_position(self, token: bytes) -> None:
+            if len(token) != 8:
+                raise ValueError("bad token")
+
+        def seek(self, token: bytes) -> None:
+            (self.pos,) = struct.unpack("<Q", token)
+
+    class _HybridPyE2eStrategy:
+        def __init__(self) -> None:
+            self.single_types: list[int] = []
+            self.batches: list[list[tuple[int, int, int]]] = []
+
+        def _handle(self, ctx: StrategyContext, ev: EventRecordView) -> None:
+            tick_cnt, fill_cnt = struct.unpack("<II", bytes(ctx.strategy_arena[8:16]))
+            if ev.event_type == ek.EventType.TICK:
+                tick_cnt += 1
+                _ = ctx.prng_next_u64()
+                ctx.submit_action(1, 5, struct.pack("<q", ev.timestamp_ns))
+            elif ev.event_type == ek.EventType.FILL:
+                fill_cnt += 1
+                # EK-DS-001 2.4 Fill 標準レイアウト検証
+                _aid, _iid, side, price, qty, fee = struct.unpack_from("<QIb3xqqq", ev.payload, 0)
+                assert (side, price, qty, fee) == (1, 1000, 1, 0)
+            else:
+                raise AssertionError(f"unexpected non-subscribed event_type={ev.event_type}")
+            ctx.strategy_arena[8:16] = struct.pack("<II", tick_cnt, fill_cnt)
+
+        def on_event(self, ctx: StrategyContext, event: EventRecordView) -> int:
+            self.single_types.append(event.event_type)
+            self._handle(ctx, event)
+            return 0
+
+        def on_events(self, ctx: StrategyContext, batch: EventBatchView) -> int:
+            self.batches.append([(batch[i].timestamp_ns, batch[i].stream_id, batch[i].event_type) for i in range(len(batch))])
+            for i in range(len(batch)):
+                self._handle(ctx, batch[i])
+            return 0
+
+    cfg = ek.KernelConfig(
+        history_ring_len=16,
+        arena_size=4096,
+        strategy_arena_size=64,
+        payload_record_size=64,
+        prng_seed=2026,
+        hash_interval=1,
+        trace_enabled=True,
+        strategy_event_mask=ek.event_type_bit(ek.EventType.TICK) | ek.event_type_bit(ek.EventType.FILL),
+        strategy_batch_size=2,
+    )
+
+    snap_port = ek.DiskSnapshotPort(str(tmp_path / "snaps"), "py-e2e")
+    trace1 = ek.DiskTraceSink(str(tmp_path / "traces"), "py-e2e-1")
+    strat1 = _HybridPyE2eStrategy()
+    k1 = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([100, 200, 400], stream_id=0, event_type=ek.EventType.TICK), _StdMarketFeed()],
+        ek.SimExecution(delay_ns=5, initial_cash=50_000),
+        strat1,
+        trace_sink=trace1,
+    )
+    k1.init_strategy_arena(0, b"PYE2E001")
+
+    mid = k1.run()
+    assert mid.status == ek.StepStatus.SNAPSHOT_REQUESTED
+    assert mid.now_ns == 300
+    k1.capture(snap_port)
+
+    end1 = k1.run()
+    assert end1.status == ek.StepStatus.FINISHED
+    expected_digest = k1.state_digest()
+    expected_arena = k1.read_strategy_arena(0, 16)
+    assert expected_arena[:8] == b"PYE2E001"
+    assert struct.unpack("<II", expected_arena[8:16]) == (4, 4)
+
+    fills_stream = k1.export_fills()
+    eq_stream = k1.export_equity()
+    tr_stream = k1.export_transitions()
+    expected_fills_digest = fills_stream.digest()
+    expected_eq_digest = eq_stream.digest()
+    assert fills_stream.row_count == 4
+    assert tr_stream.row_count == 0
+
+    # PyArrow と Polars の双方で fills / equity を検証
+    pa_fills = pa.RecordBatchReader.from_stream(fills_stream).read_all()
+    pl_eq = pl.DataFrame(eq_stream)
+    assert pa_fills.num_rows == 4
+    assert all(
+        c + pv == tot
+        for c, pv, tot in zip(pl_eq["cash"].to_list(), pl_eq["position_value"].to_list(), pl_eq["total_equity"].to_list())
+    )
+    trace1.sync()
+    assert Path(trace1.path()).stat().st_size > 32
+
+    # 同一設定の連続完走カーネル（capture/restore なし）と digest・Arena・Arrow 出力・Trace が一致すること
+    trace_ref = ek.DiskTraceSink(str(tmp_path / "traces"), "py-e2e-ref")
+    k_ref = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([100, 200, 400], stream_id=0, event_type=ek.EventType.TICK), _StdMarketFeed()],
+        ek.SimExecution(delay_ns=5, initial_cash=50_000),
+        _HybridPyE2eStrategy(),
+        trace_sink=trace_ref,
+    )
+    k_ref.init_strategy_arena(0, b"PYE2E001")
+    while k_ref.run().status == ek.StepStatus.SNAPSHOT_REQUESTED:
+        pass
+    assert k_ref.state_digest() == expected_digest
+    assert k_ref.read_strategy_arena(0, 16) == expected_arena
+    assert k_ref.export_fills().digest() == expected_fills_digest
+    assert k_ref.export_equity().digest() == expected_eq_digest
+    trace_ref.sync()
+    assert Path(trace_ref.path()).read_bytes() == Path(trace1.path()).read_bytes()
+
+    # 新規カーネルへスナップショット復元し、step() + run() で完走一致すること
+    blob = snap_port.load(mid.now_ns, mid.processed_event_count)
+    trace2 = ek.DiskTraceSink(str(tmp_path / "traces"), "py-e2e-2")
+    strat2 = _HybridPyE2eStrategy()
+    k2 = ek.Kernel(
+        cfg,
+        [ek.InMemoryMarketFeed([100, 200, 400], stream_id=0, event_type=ek.EventType.TICK), _StdMarketFeed()],
+        ek.SimExecution(delay_ns=5, initial_cash=50_000),
+        strat2,
+        trace_sink=trace2,
+    )
+    k2.restore(blob)
+    _ = k2.step()
+    end2 = k2.run()
+    assert end2.status == ek.StepStatus.FINISHED
+    assert end2.processed_event_count == end1.processed_event_count
+    assert k2.state_digest() == expected_digest
+    assert k2.read_strategy_arena(0, 16) == expected_arena
+    assert k2.export_fills().row_count >= 1
+    assert k2.export_equity().row_count >= 1
+    trace2.sync()
+    assert Path(trace2.path()).stat().st_size > 32
+
+
+
 

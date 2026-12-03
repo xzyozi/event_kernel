@@ -950,10 +950,11 @@ where
                 Err(failure) => return self.poison(failure),
             };
             let Some((chosen_feed, header)) = next else {
-                if batch_len > 0
-                    && let Err(failure) = self.flush_batch(batch_len, payload_len)
-                {
-                    return self.poison(failure);
+                if batch_len > 0 {
+                    if let Err(failure) = self.flush_batch(batch_len, payload_len) {
+                        return self.poison(failure);
+                    }
+                    return self.result(OK, 0);
                 }
                 self.state = HandleState::Finished;
                 return self.result(STEP_FINISHED, 0);
