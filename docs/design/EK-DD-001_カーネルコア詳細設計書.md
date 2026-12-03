@@ -51,8 +51,8 @@ related_documents:
 | 同一の市場イベントでの処理順序                   | `ExecutionPort` の約定判定を先に行い、その後に戦略へ通知する                                                     | 3.1節 |
 | 履歴ウィンドウに入れるイベント                   | 市場イベント（`event_type` 1〜15）だけを入れる。システムイベントは入れない                                       | 2.5節 |
 | `ExecutionPort` が今の市場イベントを参照する方法 | 今のイベントを引数で渡す。履歴には、そのイベントを含めない。履歴には、現在時刻以下の過去の市場イベントだけが入る | 2.7節 |
-| 戦略インターフェース                             | `on_event` の1メソッド。戻り値は `StrategyStatus`                                                                | 2.8節 |
-| 戦略への通知の対象                               | 市場イベント、`OrderAck`、`Fill`。`ActionArrival` は通知しない                                                   | 2.8節 |
+| 戦略インターフェース                             | `on_event`（単発）および `on_events`（ハイブリッドバッチ）の2メソッド。戻り値は `StrategyStatus`                       | 2.8節 |
+| 戦略への通知の対象                               | 市場イベント、`OrderAck`、`Fill`（`strategy_event_mask` で購読対象を選択可、既定は全通知）。`ActionArrival` は通知しない | 2.8節 |
 | アクションの到達イベントの形式                   | `event_type` 16。ペイロードの配置は、DS 2.4節を正本とする                                                        | 2.3節 |
 | システムストリームの ID                          | アクションキューの仮想ストリームは `0xFFFF_FF00`。同一時刻では、外部フィードの後に配送する                       | 2.5節 |
 | `sequence_id` の検証                             | 外部ストリームごとに、`(timestamp_ns, sequence_id)` が厳密に増加することを検証する。違反は致命的                 | 3.1節 |
@@ -110,7 +110,7 @@ related_documents:
 
 #### 機能契約（F-003 `run`）
 
-- **機能概要**: `step` を、停止条件が成立するまで繰り返す。
+- **機能概要**: `step`（`strategy_batch_size >= 2` の場合は 2.8節のハイブリッドバッチ実行）を、停止条件が成立するまで繰り返す。
 - **事前条件**: F-002 と同じ。
 - **事後条件**: 次のいずれかで終了する。終了コードで区別する。
   - `STEP_FINISHED`: 入力が尽きた。
@@ -271,7 +271,7 @@ related_documents:
 - **履歴ウィンドウ**:
   - 入れるのは、市場イベント（`event_type` 1〜15）だけである。`ActionArrival`、`OrderAck`、`Fill` は入れない。
   - 理由: `ExecutionPort` が参照する「確定済みの市場データ」（要件定義書 FR-04-2）に、自分が出した結果が混ざることを防ぎ、`history_ring_len` を市場データの長さとして使えるようにするため。
-  - 戦略が `OrderAck` と `Fill` を記録したい場合は、`on_event` で受け取り、`StrategyArena` に書く。
+  - 戦略が `OrderAck` と `Fill` を記録したい場合は、`on_event` / `on_events` で受け取り、`StrategyArena` に書く。
 - **根拠**: 市場イベントを先に処理してから、そのイベントの時刻に生成された約定結果などを処理する。BD 2.3節の「同一の市場イベントでは、`ExecutionPort` の約定判定を、戦略への通知より先に行う」は、ステップの中の手順（3.1節の手順5と手順7）で保証する。
 
 ### 2.6 決定論 PRNG（OPEN-03 の決定）
@@ -388,7 +388,7 @@ flowchart TD
     Poll --> Which{"市場イベントか"}
     Which -->|"市場"| Hist["履歴ウィンドウへ追加"]
     Which -->|"ActionArrival"| Refill
-    Hist --> Notify["戦略の on_event"]
+    Hist --> Notify["通知対象（strategy_event_mask）なら戦略の on_event"]
     Notify --> StratErr{"戦略の結果"}
     StratErr -->|"1以上"| Poison
     StratErr -->|"0"| Refill["外部フィードのイベントなら先頭を補充し時刻と連番を検証する"]
@@ -541,7 +541,7 @@ sequenceDiagram
 | TR-017 | F-001、F-002 | PRNG が、同じシードから同じ系列を出し、状態が `CLOCK` と並んで保存、復元される（FR-05-1）                                                                                                                                                                                                                                                                                                  | 正常             | `TC-010` (`EK-TEST-001`)  |
 | TR-018 | F-001        | `create` が全外部フィードの先頭を取り込む。取り込みが失敗した場合は `ERR_PORT_FAILURE` を返し、ハンドルを作らない                                                                                                                                                                                                                                                                          | 正常、異常       | `TC-001` (`EK-TEST-001`)  |
 | TR-019 | F-002、F-009 | `ExecutionPort` の結果の時刻が現在時刻より小さい場合は `ERR_CAUSALITY_VIOLATION`、`event_type` が不正な場合は `ERR_PORT_FAILURE` を返し、`Poisoned` になる。結果は、返された順に `sequence_id` が振られる                                                                                                                                                                                  | 異常、正常       | `TC-009` (`EK-TEST-001`)  |
-| TR-020 | F-002        | 履歴ウィンドウに入るのは、市場イベントだけである。`ActionArrival`、`OrderAck`、`Fill` は入らない。戦略へ通知されるのは、市場イベント、`OrderAck`、`Fill` で、`ActionArrival` は通知されない                                                                                                                                                                                                | 正常             | `TC-006` (`EK-TEST-001`)  |
+| TR-020 | F-002        | 履歴ウィンドウに入るのは、市場イベントだけである。`ActionArrival`、`OrderAck`、`Fill` は入らない。戦略へ通知されるのは、市場イベント、`OrderAck`、`Fill`（`strategy_event_mask` による絞り込み可）で、`ActionArrival` は通知されない                                                                                                                                                                                                | 正常             | `TC-006` (`EK-TEST-001`)  |
 | TR-021 | F-002        | `hash_interval` が N のとき、`processed_event_count` が N の倍数になるステップだけ、ハッシュが付く。ハッシュは、先頭の補充（手順8）の後の状態から計算し、その状態を `capture` したバイト列から DS 2.5節の方法で計算した値と一致する。`restore` の前後で、ハッシュを付けるステップが変わらない                                                                                              | 正常、境界       | `TC-010` (`EK-TEST-001`)  |
 | TR-022 | F-011、F-012 | `init_strategy_arena` は、`Ready` で `processed_event_count` が0のときだけ成功する。それ以外は `ERR_INVALID_ARGUMENT`。`read_strategy_arena` は、呼び出し側のバッファへコピーし、状態を変えず、確保しない                                                                                                                                                                                  | 正常、境界、異常 | `TC-026` (`EK-TEST-001`)  |
 | TR-023 | F-005、F-006 | `SnapshotPort` の `store` が失敗すると `ERR_SNAPSHOT_IO` を返し、状態もハンドルの状態も変えない。`load` の失敗は境界層の機能で、IF/API 仕様書の要件とする                                                                                                                                                                                                                                  | 異常             | `TC-011` (`EK-TEST-001`)  |
@@ -602,3 +602,4 @@ sequenceDiagram
 | Rev.1.2 | 2026-12-03 | xzyozi | 5.3節「`event_type` ごとのペイロード」を [EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md) の標準配置定義に基づき解決済みへ更新した（Issue #42）。 |
 | Rev.1.3 | 2026-12-03 | xzyozi | 2.3節・4.1節・5.3節で `ExecutionPort` 結果用予約方式を案B（`ERR_RESULT_OVERFLOW` 停止仕様確定＋`action_queue_capacity` 算出目安明記、`CONFIG` 不変）として解決済みにした（Issue #45）。 |
 | Rev.1.4 | 2026-12-03 | xzyozi | `strategy_batch_size`（ハイブリッドバッチ `on_events`、#43 案A）と `strategy_event_mask`（通知購読フィルタ、#44）を 2.3/2.8/3.1/3.3/5.1/5.3節へ反映し、スナップショット v2.0 と同期した。 |
+| Rev.1.5 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.3節・2.2節・2.5節・3.1節フロー図・5.1節（TR-020）の記載を `on_events` バッチ実行および `strategy_event_mask` 仕様と同期した。 |

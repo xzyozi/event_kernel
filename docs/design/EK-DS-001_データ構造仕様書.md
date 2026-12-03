@@ -109,6 +109,8 @@ erDiagram
         int prng_algorithm
         int exec_state_max_bytes
         int feed_token_max_bytes
+        int strategy_event_mask
+        int strategy_batch_size
     }
     CLOCK_SECTION {
         int now_ns
@@ -490,7 +492,7 @@ erDiagram
 | 1.0              | 2.0              | スナップショット生成 | `CONFIG_SECTION` を 64B→72B へ拡張し `strategy_event_mask`/`strategy_batch_size` を追加 | 不可（旧形式を拒否）   | `format_major != 2` により `ERR_SNAPSHOT_INVALID` |
 
 - **旧バージョン互換**: `format_major` が違うファイルは、読み込みを拒否する。変換はしない。
-- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、スナップショット形式の版数（`1.0`）は維持する。
+- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、それ自体は主版数引き上げの対象外とする（現行の既定ヘッダ版数 `v2.0` は `CONFIG_SECTION` 拡張に伴うもので、下表の移行規則に従う）。
 - **副版数でできる変更**: 必須でない（`required` が0の）セクションの追加だけ。読み込み側は、未知のセクションを `length` で読み飛ばす。`section_count` は、含まれるセクションの数で、固定値ではない。
 - **予約領域**: 読み込み時に0以外なら、拒否する。予約領域を使う変更は、主版数を上げる。
 - **トレースログの互換**: `TRACE_HEADER` の `format_major` が違うファイルは、読み込みを拒否する。副版数でできる変更は、`TRACE_RECORD` の末尾にフィールドを足して `record_size` を大きくすることだけである。読み込み側は、`record_size` でレコードを区切り、既知のフィールドだけを読む。
@@ -560,3 +562,4 @@ erDiagram
 | Rev.1.0 | 2026-11-28 | xzyozi | `adapters` 実装（3.1節 POSIX/Windows 非上書き `hard_link` 原子公開方針、Parquet 符号なし論理型）を同期し、`version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-03 | xzyozi | 2.4節に `Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill` の標準ペイロード配置を追加し、`BookUpdate` 上限（既定 64B 時 3 段／最大 16 段）と不透明バイト列・末尾拡張互換方針を確定（Issue #42）。 |
 | Rev.2.0 | 2026-12-03 | xzyozi | `CONFIG_SECTION` を 64B → 72B へ拡張して `strategy_event_mask`（Issue #44）と `strategy_batch_size`（Issue #43）を追加し、`SNAPSHOT_FORMAT_MAJOR` を `2`（v2.0）へ引き上げた。 |
+| Rev.2.1 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.2節 ER図の `CONFIG_SECTION` へ `strategy_event_mask`・`strategy_batch_size` を追記し、4.1節の主版数互換表記を `v2.0` に合わせて明確化した。 |
