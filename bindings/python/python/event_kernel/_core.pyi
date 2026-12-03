@@ -7,6 +7,7 @@ OK: int
 STEP_FINISHED: int
 RUN_LIMIT_REACHED: int
 RUN_SNAPSHOT_REQUESTED: int
+DEFAULT_STRATEGY_EVENT_MASK: int
 
 class KernelError(Exception): ...
 class KernelFatalError(KernelError): ...
@@ -50,6 +51,8 @@ class KernelConfig:
         hash_interval: int = 0,
         trace_enabled: bool = False,
         max_total_bytes: int = 268_435_456,
+        strategy_event_mask: int = 0xFFFF_FFFF,
+        strategy_batch_size: int = 1,
     ) -> None: ...
     @property
     def history_ring_len(self) -> int: ...
@@ -79,6 +82,10 @@ class KernelConfig:
     def trace_enabled(self) -> bool: ...
     @property
     def max_total_bytes(self) -> int: ...
+    @property
+    def strategy_event_mask(self) -> int: ...
+    @property
+    def strategy_batch_size(self) -> int: ...
 
 class StepResult:
     @property

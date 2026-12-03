@@ -36,6 +36,10 @@ pub struct KernelConfig {
     pub trace_enabled: bool,
     /// `create` が確保する合計バイト数の上限。
     pub max_total_bytes: u64,
+    /// 戦略へ通知する `event_type` の購読ビットマスク（#44、`1 << event_type`）。
+    pub strategy_event_mask: u32,
+    /// 通常実行 (`run`) で戦略 `on_events` へまとめて渡す最大バッチ件数（1以上、#43）。
+    pub strategy_batch_size: u32,
 }
 
 impl KernelConfig {
@@ -53,6 +57,7 @@ impl KernelConfig {
             && self.qty_scale_exp <= 0
             && self.exec_state_max_bytes.is_multiple_of(8)
             && self.feed_token_max_bytes >= 1
+            && self.strategy_batch_size >= 1
             && (!self.trace_enabled || has_trace_sink);
         if !fields_ok {
             return Err(ERR_INVALID_ARGUMENT);
@@ -86,7 +91,7 @@ impl KernelConfig {
         let history = u64::from(self.history_ring_len);
         let token = round_up8(u64::from(self.feed_token_max_bytes))?;
         let exec_state = round_up8(u64::from(self.exec_state_max_bytes))?;
-        let fixed: u64 = 64 + 16 * 9 + 64 + 24 + 40;
+        let fixed: u64 = 64 + 16 * 9 + 72 + 24 + 40;
         fixed
             .checked_add(self.arena_size)?
             .checked_add(streams.checked_mul(record.checked_add(8)?)?)?
@@ -101,18 +106,20 @@ impl KernelConfig {
     }
 
     /// 確保量（EK-DD-001 2.3節）。スナップショットの最大サイズ（EK-DS-001 2.3節）と、
-    /// State Arena、履歴リング、マージキュー、アクションキューのサイズの合計。
+    /// State Arena、履歴リング、マージキュー、アクションキュー、バッチ作業領域のサイズの合計。
     fn required_bytes(&self, stream_count: u32) -> Option<u64> {
         let record = 32u64.checked_add(u64::from(self.payload_record_size))?;
         let streams = u64::from(stream_count);
         let queue = u64::from(self.action_queue_capacity);
         let history = u64::from(self.history_ring_len);
+        let batch = u64::from(self.strategy_batch_size);
         let snapshot = self.max_snapshot_bytes(stream_count)?;
         let buffers = self
             .arena_size
             .checked_add(history.checked_mul(record)?)?
             .checked_add(streams.checked_mul(record)?)?
-            .checked_add(queue.checked_mul(record)?)?;
+            .checked_add(queue.checked_mul(record)?)?
+            .checked_add(batch.checked_mul(record.checked_add(40)?)?)?;
         snapshot.checked_add(buffers)
     }
 }

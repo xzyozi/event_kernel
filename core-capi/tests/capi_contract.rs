@@ -4,13 +4,13 @@ use core::ffi::c_void;
 use core::mem::size_of;
 
 use ek_capi::{
-    EK_CAPI_ABI_MAJOR, EK_CAPI_ABI_MINOR, EK_ERR_INVALID_ARGUMENT, EK_ERR_PANIC, EK_ERR_POISONED,
-    EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK, EK_STEP_FINISHED, EkAction, EkEventHeader,
-    EkExecVTable, EkFeedVTable, EkKernelConfig, EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult,
-    EkStrategyCtx, EkStrategyVTable, ek_capi_abi_version, ek_kernel_capture, ek_kernel_create,
-    ek_kernel_destroy, ek_kernel_init_strategy_arena, ek_kernel_read_strategy_arena,
-    ek_kernel_restore, ek_kernel_run, ek_kernel_state_digest, ek_kernel_step,
-    ek_kernel_submit_action, ek_prng_next_u64,
+    EK_CAPI_ABI_MAJOR, EK_CAPI_ABI_MINOR, EK_DEFAULT_STRATEGY_EVENT_MASK, EK_ERR_INVALID_ARGUMENT,
+    EK_ERR_PANIC, EK_ERR_POISONED, EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK,
+    EK_STEP_FINISHED, EkAction, EkEventHeader, EkExecVTable, EkFeedVTable, EkKernelConfig,
+    EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult, EkStrategyCtx, EkStrategyVTable,
+    ek_capi_abi_version, ek_kernel_capture, ek_kernel_create, ek_kernel_destroy,
+    ek_kernel_init_strategy_arena, ek_kernel_read_strategy_arena, ek_kernel_restore, ek_kernel_run,
+    ek_kernel_state_digest, ek_kernel_step, ek_kernel_submit_action, ek_prng_next_u64,
 };
 
 struct FeedData {
@@ -279,6 +279,7 @@ fn tr_if_006_destroy_inside_callback_is_rejected_as_reentrant() {
     let strat = EkStrategyVTable {
         user_data: probe.cast(),
         on_event: Some(strat_destroy_in_callback),
+        on_events: None,
     };
     let mut handle: *mut EkKernelHandle = core::ptr::null_mut();
     assert_eq!(
@@ -328,6 +329,8 @@ fn default_cfg() -> EkKernelConfig {
         trace_enabled: 0,
         reserved: [0u8; 7],
         max_total_bytes: 16 * 1024 * 1024,
+        strategy_event_mask: EK_DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size: 1,
     }
 }
 
@@ -369,6 +372,7 @@ fn tr_if_001_and_002_abi_version_and_invalid_argument_guards() {
     let strat = EkStrategyVTable {
         user_data: core::ptr::null_mut(),
         on_event: Some(strat_on_event),
+        on_events: None,
     };
     assert_eq!(
         unsafe {
@@ -440,6 +444,7 @@ fn tr_if_003_through_005_run_capture_restore_and_panic_poison_recovery() {
     let strat = EkStrategyVTable {
         user_data: strat_data.cast(),
         on_event: Some(strat_on_event),
+        on_events: None,
     };
 
     let mut handle: *mut EkKernelHandle = core::ptr::null_mut();
@@ -552,6 +557,91 @@ fn tr_if_003_through_005_run_capture_restore_and_panic_poison_recovery() {
     unsafe {
         drop(Box::from_raw(snap_blob));
         drop(Box::from_raw(strat_data));
+        drop(Box::from_raw(exec_data));
+        drop(Box::from_raw(feed_data));
+    }
+}
+
+unsafe extern "C-unwind" fn strat_on_events_count(
+    user_data: *mut c_void,
+    _ctx: *const EkStrategyCtx,
+    headers: *const EkEventHeader,
+    _payloads: *const u8,
+    _payload_stride: usize,
+    count: usize,
+) -> u32 {
+    unsafe {
+        let calls = &mut *(user_data as *mut Vec<Vec<u16>>);
+        let slice = core::slice::from_raw_parts(headers, count);
+        calls.push(slice.iter().map(|h| h.event_type).collect());
+    }
+    0
+}
+
+#[test]
+fn capi_supports_batch_callback_and_event_mask() {
+    let feed_data = Box::into_raw(Box::new(FeedData {
+        timestamps: vec![10, 20, 30, 40],
+        pos: 0,
+    }));
+    let exec_data = Box::into_raw(Box::new(ExecData {
+        pending: None,
+        seq: 0,
+    }));
+    let batch_calls = Box::into_raw(Box::new(Vec::<Vec<u16>>::new()));
+
+    let mut cfg = default_cfg();
+    cfg.strategy_batch_size = 2;
+    cfg.strategy_event_mask = 1u32 << 1; // TICK only
+
+    let feed = EkFeedVTable {
+        user_data: feed_data.cast(),
+        peek_next_timestamp: Some(feed_peek),
+        pop_next: Some(feed_pop),
+        position: Some(feed_position),
+        validate_position: None,
+        seek: Some(feed_seek),
+    };
+    let exec = EkExecVTable {
+        user_data: exec_data.cast(),
+        on_arrival: Some(exec_on_arrival),
+        on_market_event: Some(exec_on_market),
+        poll_result: Some(exec_poll),
+        capture_state: None,
+        validate_state: None,
+        restore_state: None,
+    };
+    let strat = EkStrategyVTable {
+        user_data: batch_calls.cast(),
+        on_event: None,
+        on_events: Some(strat_on_events_count),
+    };
+
+    let mut handle: *mut EkKernelHandle = core::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            ek_kernel_create(
+                &cfg,
+                &feed,
+                1,
+                &exec,
+                core::ptr::null(),
+                &strat,
+                &mut handle,
+            )
+        },
+        EK_OK
+    );
+    let mut step_res = EkStepResult::default();
+    assert_eq!(
+        unsafe { ek_kernel_run(handle, 0, &mut step_res) },
+        EK_STEP_FINISHED
+    );
+    assert_eq!(step_res.processed_event_count, 4);
+    unsafe {
+        assert_eq!(*batch_calls, vec![vec![1, 1], vec![1, 1]]);
+        assert_eq!(ek_kernel_destroy(handle), EK_OK);
+        drop(Box::from_raw(batch_calls));
         drop(Box::from_raw(exec_data));
         drop(Box::from_raw(feed_data));
     }

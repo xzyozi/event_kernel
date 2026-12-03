@@ -5,7 +5,7 @@ document_number: "EK-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "1.2"
+version: "1.3"
 created_at: "2026-11-26"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -131,6 +131,7 @@ related_documents:
 | TC-024   | `V-05`: `ViewGuard` メモリ安全性（Rust/Miri） | Rust 側で入力ビュー・`StrategyArena` ビューをコールバック後に参照するテストを Miri で実行 | Miri 上で未定義動作（UB）が検出されず、無効化フラグにより拒否される                                        | ADR-003 V-05, QG-009      | `cargo +nightly miri test`: `ordering`(5), `snapshot_restore`(5), `view_guard`(3), `capi_contract`(2) の計15件全合格（UB 0件） | Pass | `RUN-003` |
 | TC-025   | `V-05`: `ViewGuard` 寿命検査（Python）      | 正常返却後および Python 例外送出後に保持したビューと導出 `memoryview` へアクセス       | すべての経路で `RuntimeError` が送出される                                                                 | ADR-003 V-05, QG-013, TR-IF-006 | 正常返却後・例外送出後・`memoryview` リーク時・`EventBatchView` 全経路で `RuntimeError` 送出を確認（`test_ffi_contract.py`） | Pass | `RUN-003` |
 | TC-026   | `StrategyArena` 初期化と読み出し（F-011/F-012） | 開始前の初期化、処理後・`Finished`・境界外・`Poisoned` での拒否、ゼロアロケーション読み出し | `Ready`（`processed_event_count=0`）時のみ書込成功、`Finished` 書込拒否、読み出しは状態不変・確保 0 回   | TR-022                    | 7件全合格（`strategy_arena.rs`） | Pass | `RUN-002` |
+| TC-027   | 通常実行ハイブリッドバッチ・通知マスク・v2.0 スナップショット | `strategy_batch_size >= 2` と `strategy_event_mask` を設定して `run` / `capture` / `restore` / `memoryview(batch)` リークを検証 | `ActionArrival`・非購読ギャップ・終端・上限で確定フラッシュ、非購読時もポート/履歴/ハッシュ更新、ステップ中確保 0 回、設定不一致拒否 | TR-027, TR-028, DS 2.3/4.1 | `alloc_free.rs`・`snapshot_restore.rs`・`capi_contract.rs`・`test_ffi_contract.py` で全合格 | Pass | `RUN-008` |
 
 ## 5. 実施結果
 
@@ -143,6 +144,7 @@ related_documents:
 | RUN-005 | 2026-11-28 | xzyozi（macOS ARM64 Apple M3 / Rust 1.97.1 & CI `ubuntu-latest`） | `cargo bench --locked -p event-kernel-core --bench step_throughput`、`bench.yml`（PR #25） | Apple M3 `2-stream+trace+xxh3(10k)` 中央値 **53,974,888 events/s**、CI x86_64 中央値 **52,693,705 events/s**（`OPEN-06` 確定・`TC-017` 正式 Pass） | 本ブランチ実行ログ / PR #25 |
 | RUN-006 | 2026-12-01 | xzyozi（macOS ARM64 / ローカル） | `cargo clippy`、`cargo test --workspace --locked`、`maturin develop`、`pytest bindings/python/tests` | `export_equity` 実値化・非整数/`bool`戦略戻り値拒否・`memoryview`保持時非 `Poisoned`・Python ポート例外 `__cause__` 連鎖を実装し全テスト合格 | Issue #34/#36/#37/#38 対応 |
 | RUN-007 | 2026-12-03 | xzyozi（macOS ARM64 / ローカル） | `validate_docs.py`、`cargo fmt`/`clippy`/`check_core_attrs.py`、`cargo test --workspace --locked`、`maturin develop`、`pytest bindings/python/tests`、`ruff`/`mypy` | `DS 2.4節` 標準ペイロード配置（`Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill`）定義および `SimExecution` / `SimExecutionAdapter` 整合を検証し、全ワークスペーステスト・Python 16件・文書検証 35件エラー0 合格 | Issue #42 対応 |
+| RUN-008 | 2026-12-03 | xzyozi（macOS ARM64 / ローカル） | `cbindgen` 差分/C構文、`validate_docs.py`、`cargo clippy`/`check_core_attrs.py`/`test --workspace --locked`、`maturin develop`、`pytest`、`ruff`/`mypy` | 通常実行ハイブリッドバッチ (`#43`)・`strategy_event_mask` (`#44`)・スナップショット v2.0・C ABI (`0.2`) を検証し、全ワークスペーステスト・Python 17件・文書検証 35件エラー0 合格 | Issue #43/#44 対応 |
 
 - **総合判定**: **合格（全テスト項目 Pass）**
 - **判定理由**: `core/`（56件）・`core-capi/`（2件）・`adapters/`（3件）・Python 契約テスト（7件）・Miri（15件）・GitHub Actions（Ubuntu/Windows CI・`bench.yml`・`miri.yml`・`audit.yml`）・および確定基準機（`OPEN-06`）上の `TC-017`（NFR-03 5倍以上）まですべて合格し、`EX-001`〜`EX-003` はすべて解除済みとなった。
@@ -187,3 +189,4 @@ related_documents:
 | Rev.1.0 | 2026-11-28 | xzyozi | `TC-007` 判定整理およびレビュー指摘に基づく境界・異常系ハードニングテスト追記を反映し、`version: "1.0"` を確定した。 |
 | Rev.1.1 | 2026-12-01 | xzyozi | `export_equity` 実値化、非整数/`bool`戻り値拒否、`memoryview`保持時の状態不変、Python ポート例外 `__cause__` 検証（`RUN-006`）を反映した。 |
 | Rev.1.2 | 2026-12-03 | xzyozi | `EK-DS-001` 2.4節標準ペイロード配置追加と `SimExecution`/`SimExecutionAdapter` `Fill` 整合・全フィード 64B 往復検証（`RUN-007`）を追記した（Issue #42）。 |
+| Rev.1.3 | 2026-12-03 | xzyozi | 通常実行ハイブリッドバッチ・`strategy_event_mask`・スナップショット v2.0・C ABI (`0.2`) 検証（`TC-027`, `RUN-008`）を反映した（Issue #43/#44）。 |

@@ -22,6 +22,8 @@ pub fn config() -> KernelConfig {
         hash_interval: 0,
         trace_enabled: false,
         max_total_bytes: 1 << 20,
+        strategy_event_mask: DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size: 1,
     }
 }
 

@@ -62,6 +62,8 @@ class EkKernelConfig(ctypes.Structure):
         ("trace_enabled", ctypes.c_uint8),
         ("reserved", ctypes.c_uint8 * 7),
         ("max_total_bytes", ctypes.c_uint64),
+        ("strategy_event_mask", ctypes.c_uint32),
+        ("strategy_batch_size", ctypes.c_uint32),
     ]
 
 
@@ -202,12 +204,22 @@ STRATEGY_ON_EVENT_FN = ctypes.CFUNCTYPE(
     ctypes.POINTER(ctypes.c_uint8),
     ctypes.c_size_t,
 )
+STRATEGY_ON_EVENTS_FN = ctypes.CFUNCTYPE(
+    ctypes.c_uint32,
+    ctypes.c_void_p,
+    ctypes.POINTER(EkStrategyCtx),
+    ctypes.POINTER(EkEventHeader),
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.c_size_t,
+    ctypes.c_size_t,
+)
 
 
 class EkStrategyVTable(ctypes.Structure):
     _fields_ = [
         ("user_data", ctypes.c_void_p),
         ("on_event", STRATEGY_ON_EVENT_FN),
+        ("on_events", STRATEGY_ON_EVENTS_FN),
     ]
 
 
@@ -277,7 +289,7 @@ def test_tc018_tc019_capi_abi_version_layout_and_null_guards() -> None:
     minor = ctypes.c_uint32(0)
     rc = lib.ek_capi_abi_version(ctypes.byref(major), ctypes.byref(minor))
     assert rc == 0
-    assert (major.value, minor.value) == (0, 1)
+    assert (major.value, minor.value) == (0, 2)
 
     assert lib.ek_capi_abi_version(None, ctypes.byref(minor)) == -1
     assert lib.ek_kernel_step(None, None) == -1
@@ -451,6 +463,8 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
         trace_enabled=0,
         reserved=(ctypes.c_uint8 * 7)(),
         max_total_bytes=268_435_456,
+        strategy_event_mask=ek.DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size=1,
     )
 
     feed_state: dict[str, int] = {"pos": 0}
@@ -575,7 +589,7 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
 
     feed_vt = EkFeedVTable(None, c_peek, c_pop, c_pos, c_val, c_seek)
     exec_vt = EkExecVTable(None, c_on_arrival, c_on_market, c_poll, c_cap_exec, c_val_exec, c_rest_exec)
-    strat_vt = EkStrategyVTable(None, c_on_event)
+    strat_vt = EkStrategyVTable(None, c_on_event, STRATEGY_ON_EVENTS_FN())
 
     handle = ctypes.c_void_p()
     rc = lib.ek_kernel_create(
@@ -942,5 +956,168 @@ def test_python_port_exceptions_preserve_cause() -> None:
     with pytest.raises(ek.SnapshotIoError) as snap_exc:
         k_snap.capture(_BrokenSnapPort())
     assert isinstance(snap_exc.value.__cause__, PermissionError)
+
+
+def test_python_batch_execution_subscription_mask_and_snapshot_v2(tmp_path: Path) -> None:
+    # 1. #44 購読マスク: TICK を購読外・BAR と FILL のみを購読し、非購読イベントは戦略を通さないが
+    #    ExecutionPort / HistoryView / processed_event_count には反映されること
+    class _MixedFeed:
+        def __init__(self) -> None:
+            # (ts, seq, stream, event_type, flags)
+            self.rows = [
+                (100, 1, 0, ek.EventType.TICK, 0),
+                (110, 2, 0, ek.EventType.TICK, 0),
+                (120, 3, 0, ek.EventType.BAR, 0),
+                (130, 4, 0, ek.EventType.BAR, 0),
+                (140, 5, 0, ek.EventType.BAR, 0),
+                (150, 6, 0, ek.EventType.TICK, 0),
+                (160, 7, 0, ek.EventType.BAR, 0),
+            ]
+            self.pos = 0
+
+        def peek_next_timestamp(self) -> int | None:
+            return self.rows[self.pos][0] if self.pos < len(self.rows) else None
+
+        def pop_next(self) -> tuple[int, int, int, int, int, bytes]:
+            ts, seq, st, et, fl = self.rows[self.pos]
+            self.pos += 1
+            return (ts, seq, st, et, fl, struct.pack("<q", ts))
+
+        def position(self) -> tuple[bool, bytes]:
+            return (True, struct.pack("<Q", self.pos))
+
+        def validate_position(self, token: bytes) -> None:
+            if len(token) != 8:
+                raise ValueError("bad token")
+
+        def seek(self, token: bytes) -> None:
+            (self.pos,) = struct.unpack("<Q", token)
+
+    class _CountingExec:
+        def __init__(self) -> None:
+            self.market_calls = 0
+
+        def on_arrival(self, _hdr: Any, _pl: bytes, _rnd: int) -> None:
+            pass
+
+        def on_market_event(self, _hdr: Any, _pl: bytes, _hlen: int, _rnd: int) -> None:
+            self.market_calls += 1
+
+        def poll_result(self) -> None:
+            return None
+
+    class _BatchCollector:
+        def __init__(self) -> None:
+            self.batches: list[list[tuple[int, int]]] = []
+            self.ctx_now_per_batch: list[int] = []
+            self.hist_lens: list[int] = []
+
+        def on_event(self, ctx: StrategyContext, event: EventRecordView) -> int:
+            self.batches.append([(event.timestamp_ns, event.event_type)])
+            self.ctx_now_per_batch.append(ctx.now_ns)
+            self.hist_lens.append(len(ctx.history))
+            return 0
+
+        def on_events(self, ctx: StrategyContext, batch: EventBatchView) -> int:
+            items = [(batch[i].timestamp_ns, batch[i].event_type) for i in range(len(batch))]
+            self.batches.append(items)
+            self.ctx_now_per_batch.append(ctx.now_ns)
+            self.hist_lens.append(len(ctx.history))
+            return 0
+
+    mask = ek.event_type_bit(ek.EventType.BAR) | ek.event_type_bit(ek.EventType.FILL)
+    cfg_batch = ek.KernelConfig(
+        history_ring_len=16,
+        arena_size=4096,
+        strategy_arena_size=64,
+        strategy_event_mask=mask,
+        strategy_batch_size=2,
+    )
+    exec_port = _CountingExec()
+    strat = _BatchCollector()
+    k = ek.Kernel(cfg_batch, [_MixedFeed()], exec_port, strat)
+    res = k.run()
+    assert res.status == ek.StepStatus.FINISHED
+    assert res.processed_event_count == 7
+    assert exec_port.market_calls == 7
+    # [BAR@120, BAR@130] で batch_size=2 満杯、[BAR@140] は TICK@150（非購読ギャップ）手前でフラッシュ、[BAR@160] は終端でフラッシュ
+    assert strat.batches == [
+        [(120, ek.EventType.BAR), (130, ek.EventType.BAR)],
+        [(140, ek.EventType.BAR)],
+        [(160, ek.EventType.BAR)],
+    ]
+    assert strat.ctx_now_per_batch == [130, 140, 160]
+    assert strat.hist_lens == [4, 5, 7]
+
+    # 2. スナップショット v2: strategy_event_mask / strategy_batch_size が一致しないカーネルへの restore は拒否されること
+    snap_dir = tmp_path / "snaps"
+    port = ek.DiskSnapshotPort(str(snap_dir), "v2-run")
+    k_snap_src = ek.Kernel(cfg_batch, [_MixedFeed()], _CountingExec(), _BatchCollector())
+    assert k_snap_src.run(max_events=3).status == ek.StepStatus.LIMIT_REACHED
+    k_snap_src.capture(port)
+    blob = port.load(k_snap_src.run(max_events=1).now_ns if False else 120, 3)
+
+    cfg_diff_batch = ek.KernelConfig(
+        history_ring_len=16,
+        arena_size=4096,
+        strategy_arena_size=64,
+        strategy_event_mask=mask,
+        strategy_batch_size=4,
+    )
+    k_mismatch_batch = ek.Kernel(cfg_diff_batch, [_MixedFeed()], _CountingExec(), _BatchCollector())
+    with pytest.raises(ek.SnapshotRestoreError):
+        k_mismatch_batch.restore(blob)
+
+    cfg_diff_mask = ek.KernelConfig(
+        history_ring_len=16,
+        arena_size=4096,
+        strategy_arena_size=64,
+        strategy_event_mask=ek.DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size=2,
+    )
+    k_mismatch_mask = ek.Kernel(cfg_diff_mask, [_MixedFeed()], _CountingExec(), _BatchCollector())
+    with pytest.raises(ek.SnapshotRestoreError):
+        k_mismatch_mask.restore(blob)
+
+    # 同一設定のカーネルでは restore -> 再完走が一致すること
+    k_ok = ek.Kernel(cfg_batch, [_MixedFeed()], _CountingExec(), _BatchCollector())
+    k_ok.restore(blob)
+    assert k_ok.run().status == ek.StepStatus.FINISHED
+    assert k_ok.state_digest() == k.state_digest()
+
+    # 3. memoryview(batch) リーク時も非 Poisoned 維持で RuntimeError を送出すること
+    leaked_mvs: list[memoryview] = []
+
+    class _LeakBatchMvStrat:
+        def __init__(self) -> None:
+            self.leak = True
+
+        def on_event(self, _ctx: StrategyContext, _event: EventRecordView) -> int:
+            return 0
+
+        def on_events(self, _ctx: StrategyContext, batch: EventBatchView) -> int:
+            if self.leak:
+                leaked_mvs.append(memoryview(batch))
+            return 0
+
+    leak_strat = _LeakBatchMvStrat()
+    k_leak = ek.Kernel(
+        ek.KernelConfig(history_ring_len=8, arena_size=4096, strategy_arena_size=64, strategy_batch_size=2),
+        [ek.InMemoryMarketFeed([10, 20, 30, 40])],
+        ek.SimExecution(),
+        leak_strat,
+    )
+    with pytest.raises(RuntimeError):
+        k_leak.run()
+    assert k_leak.state() == "Ready"
+    leak_strat.leak = False
+    leaked_mvs.clear()
+    gc.collect()
+    assert k_leak.run().status == ek.StepStatus.FINISHED
+
+    # 4. strategy_batch_size = 0 は ValueError
+    with pytest.raises(ValueError):
+        ek.KernelConfig(history_ring_len=8, arena_size=4096, strategy_batch_size=0)
+
 
 

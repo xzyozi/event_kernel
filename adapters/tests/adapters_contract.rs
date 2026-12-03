@@ -97,6 +97,8 @@ fn test_config(trace_enabled: bool) -> KernelConfig {
         hash_interval: 1,
         trace_enabled,
         max_total_bytes: 1 << 24,
+        strategy_event_mask: ek_core::DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size: 1,
     }
 }
 
