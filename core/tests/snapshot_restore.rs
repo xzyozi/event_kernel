@@ -574,6 +574,35 @@ fn restore_validation_apply_failures_and_poisoned_recovery() {
     assert_eq!(mismatch.restore(&valid_blob), ERR_SNAPSHOT_MISMATCH);
     assert_eq!(mismatch.state(), HandleState::Ready);
 
+    // 4b. strategy_event_mask / strategy_batch_size の不一致も ERR_SNAPSHOT_MISMATCH。
+    let mut mismatch_mask_cfg = config();
+    mismatch_mask_cfg.strategy_event_mask = event_type_bit(event_type::BAR);
+    let mismatch_mask = Kernel::create(
+        mismatch_mask_cfg,
+        SeekableFeed::new(vec![feed_event(10, 0, 0, 0)]),
+        StatefulExec::new(),
+        BranchingStrategy {
+            latency_ns: 3,
+            seen_history_lens: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(mismatch_mask.restore(&valid_blob), ERR_SNAPSHOT_MISMATCH);
+
+    let mut mismatch_batch_cfg = config();
+    mismatch_batch_cfg.strategy_batch_size = 4;
+    let mismatch_batch = Kernel::create(
+        mismatch_batch_cfg,
+        SeekableFeed::new(vec![feed_event(10, 0, 0, 0)]),
+        StatefulExec::new(),
+        BranchingStrategy {
+            latency_ns: 3,
+            seen_history_lens: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(mismatch_batch.restore(&valid_blob), ERR_SNAPSHOT_MISMATCH);
+
     // 5. 検証フェーズ（validate_position / validate_state）失敗は ERR_SNAPSHOT_MISMATCH で状態不変。
     let mut bad_pos_feed = SeekableFeed::new(vec![feed_event(10, 0, 0, 0)]);
     bad_pos_feed.fail_validate_position = true;

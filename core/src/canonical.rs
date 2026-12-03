@@ -218,7 +218,9 @@ fn write_config(
     c.write_u16(0)?;
     c.write_u32(config.exec_state_max_bytes)?;
     c.write_u32(config.feed_token_max_bytes)?;
-    c.write_u32(0)
+    c.write_u32(0)?;
+    c.write_u32(config.strategy_event_mask)?;
+    c.write_u32(config.strategy_batch_size)
 }
 
 fn write_event_record(

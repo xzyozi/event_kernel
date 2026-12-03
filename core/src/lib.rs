@@ -31,7 +31,8 @@ pub mod view;
 
 pub use config::{KernelConfig, MAX_STREAMS};
 pub use event::{
-    ACTION_PAYLOAD_OFFSET, ACTION_STREAM_ID, EventHeader, EventRecord, event_type, flags,
+    ACTION_PAYLOAD_OFFSET, ACTION_STREAM_ID, DEFAULT_STRATEGY_EVENT_MASK, EventHeader, EventRecord,
+    event_type, event_type_bit, flags, should_notify_strategy,
 };
 pub use hash::{Sha256, sha256, xxh3_64};
 pub use history::HistoryView;

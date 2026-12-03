@@ -9,8 +9,8 @@ use crate::status::{ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_MISMATCH};
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"EKSN";
 /// スナップショットヘッダのバイト数。
 pub const SNAPSHOT_HEADER_SIZE: usize = 64;
-/// スナップショット形式の主版数。
-pub const SNAPSHOT_FORMAT_MAJOR: u16 = 1;
+/// スナップショット形式の主版数（`CONFIG_SECTION` 拡張に伴い v2 へ更新）。
+pub const SNAPSHOT_FORMAT_MAJOR: u16 = 2;
 /// スナップショット形式の副版数。
 pub const SNAPSHOT_FORMAT_MINOR: u16 = 0;
 /// 初版スナップショットに含まれる必須セクション数。
@@ -281,6 +281,8 @@ struct SnapshotConfig {
     prng_algorithm: u16,
     exec_state_max_bytes: u32,
     feed_token_max_bytes: u32,
+    strategy_event_mask: u32,
+    strategy_batch_size: u32,
 }
 
 impl SnapshotConfig {
@@ -296,16 +298,23 @@ impl SnapshotConfig {
             && self.qty_scale_exp == cfg.qty_scale_exp
             && self.exec_state_max_bytes == cfg.exec_state_max_bytes
             && self.feed_token_max_bytes == cfg.feed_token_max_bytes
+            && self.strategy_event_mask == cfg.strategy_event_mask
+            && self.strategy_batch_size == cfg.strategy_batch_size
     }
 }
 
 fn parse_config_section(sec: &[u8]) -> Result<SnapshotConfig, i32> {
-    if sec.len() != 64 {
+    if sec.len() != 72 {
         return Err(ERR_SNAPSHOT_INVALID);
     }
     let reserved0 = read_u16(sec, 50)?;
     let reserved1 = read_u32(sec, 60)?;
     if reserved0 != 0 || reserved1 != 0 {
+        return Err(ERR_SNAPSHOT_INVALID);
+    }
+    let strategy_event_mask = read_u32(sec, 64)?;
+    let strategy_batch_size = read_u32(sec, 68)?;
+    if strategy_batch_size == 0 {
         return Err(ERR_SNAPSHOT_INVALID);
     }
     Ok(SnapshotConfig {
@@ -321,6 +330,8 @@ fn parse_config_section(sec: &[u8]) -> Result<SnapshotConfig, i32> {
         prng_algorithm: read_u16(sec, 48)?,
         exec_state_max_bytes: read_u32(sec, 52)?,
         feed_token_max_bytes: read_u32(sec, 56)?,
+        strategy_event_mask,
+        strategy_batch_size,
     })
 }
 

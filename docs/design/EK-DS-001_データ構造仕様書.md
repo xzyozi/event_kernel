@@ -5,7 +5,7 @@ document_number: "EK-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "approved"
-version: "1.1"
+version: "2.0"
 created_at: "2026-11-25"
 updated_at: "2026-12-03"
 author: "xzyozi"
@@ -196,7 +196,7 @@ erDiagram
 | フィールド      | オフセット | データ型 | 必須性 | NULL可 | デフォルト値    | 許容値・制約                                     | 互換性・移行メモ                                 |
 | :-------------- | :--------: | :------- | :----: | :----: | :-------------- | :----------------------------------------------- | :----------------------------------------------- |
 | `magic`         |     0      | `u8[4]`  |  必須  |  不可  | `EKSN`（ASCII） | 固定                                             | 固定                                             |
-| `format_major`  |     4      | `u16`    |  必須  |  不可  | 1               | 主版数が違う場合は、読み込みを拒否する           |                                                  |
+| `format_major`  |     4      | `u16`    |  必須  |  不可  | 2               | 主版数が違う場合は、読み込みを拒否する（`v2.0`: CONFIG 72B） |                                                  |
 | `format_minor`  |     6      | `u16`    |  必須  |  不可  | 0               | 副版数。4.1節の規則に従う                        |                                                  |
 | `flags`         |     8      | `u32`    |  必須  |  不可  | 0               | 予約                                             |                                                  |
 | `section_count` |     12     | `u32`    |  必須  |  不可  | 9               | 含まれるセクションの数                           | 副版数でセクションが増えた場合は、この値が増える |
@@ -213,7 +213,7 @@ erDiagram
 | `reserved`      |     4      | `u32`    |  必須  |  不可  | 0            | 0                                     |                                                                           |
 | `length`        |     8      | `u64`    |  必須  |  不可  | なし         | 続くセクション本体のバイト数。8の倍数 |                                                                           |
 
-#### CONFIG_SECTION（64バイト）
+#### CONFIG_SECTION（72バイト）
 
 | フィールド              | オフセット | データ型 | 必須性 | NULL可 | デフォルト値 | 許容値・制約                                                         |
 | :---------------------- | :--------: | :------- | :----: | :----: | :----------- | :------------------------------------------------------------------- |
@@ -231,6 +231,8 @@ erDiagram
 | `exec_state_max_bytes`  |     52     | `u32`    |  必須  |  不可  | なし         | `EXEC_STATE` の本体の最大バイト数。初期化時に宣言する                |
 | `feed_token_max_bytes`  |     56     | `u32`    |  必須  |  不可  | 4096         | 1つの位置トークンの最大バイト数                                      |
 | `reserved1`             |     60     | `u32`    |  必須  |  不可  | 0            | 0                                                                    |
+| `strategy_event_mask`   |     64     | `u32`    |  必須  |  不可  | `0xFFFF_FFFF` | 戦略通知購読マスク（`1 << event_type`、Issue #44）。`restore` 時に一致検査する |
+| `strategy_batch_size`   |     68     | `u32`    |  必須  |  不可  | 1            | 1以上。通常実行バッチ上限件数（Issue #43）。`restore` 時に一致検査する |
 
 #### CLOCK_SECTION（24バイト）
 
@@ -306,7 +308,7 @@ erDiagram
 - **`EXEC_STATE` と位置トークンの最大長**: `exec_state_max_bytes` と `feed_token_max_bytes` を、初期化時に宣言する。これを超える状態は、`capture` の失敗として扱う（拒否と手順は DD）。
 - **スナップショットの最大サイズ**: 次の式で、初期化時に決まる。capture 用のバッファは、この大きさで初期化時に確保する（ADR-004）。
 
-  最大サイズ = 64（`SNAPSHOT_HEADER`）+ 16 × 9（セクションヘッダ）+ 64（`CONFIG`）+ 24（`CLOCK`）+ 40（`PRNG`）+ `arena_size` + `stream_count` × (8 + R) + (8 + `action_queue_capacity` × R) + (8 + `history_ring_len` × R) + (8 + `stream_count` × (16 + `feed_token_max_bytes` を8の倍数に切り上げた値)) + (8 + `exec_state_max_bytes` を8の倍数に切り上げた値)
+  最大サイズ = 64（`SNAPSHOT_HEADER`）+ 16 × 9（セクションヘッダ）+ 72（`CONFIG`）+ 24（`CLOCK`）+ 40（`PRNG`）+ `arena_size` + `stream_count` × (8 + R) + (8 + `action_queue_capacity` × R) + (8 + `history_ring_len` × R) + (8 + `stream_count` × (16 + `feed_token_max_bytes` を8の倍数に切り上げた値)) + (8 + `exec_state_max_bytes` を8の倍数に切り上げた値)
 
   ここで R = 32 + `payload_record_size`（`EVENT_RECORD` のバイト数）。
 - **外部ポートの状態の直列化契約**: `FEED_STATES` と `EXEC_STATE` のバイト列は、次を満たす。
@@ -483,9 +485,9 @@ erDiagram
 
 ### 4.1 フォーマット移行と互換性ルール
 
-| 移行元バージョン | 移行先バージョン | 実行契機 | 変換内容・保持する旧フィールド | ロールバック可否・方法 | 失敗時の扱い |
-| :--------------- | :--------------- | :------- | :----------------------------- | :--------------------- | :----------- |
-| なし（初版 1.0） | なし             | なし     | なし                           | なし                   | なし         |
+| 移行元バージョン | 移行先バージョン | 実行契機             | 変換内容・保持する旧フィールド                                                          | ロールバック可否・方法 | 失敗時の扱い                                   |
+| :--------------- | :--------------- | :------------------- | :-------------------------------------------------------------------------------------- | :--------------------- | :--------------------------------------------- |
+| 1.0              | 2.0              | スナップショット生成 | `CONFIG_SECTION` を 64B→72B へ拡張し `strategy_event_mask`/`strategy_batch_size` を追加 | 不可（旧形式を拒否）   | `format_major != 2` により `ERR_SNAPSHOT_INVALID` |
 
 - **旧バージョン互換**: `format_major` が違うファイルは、読み込みを拒否する。変換はしない。
 - **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、スナップショット形式の版数（`1.0`）は維持する。
@@ -557,3 +559,4 @@ erDiagram
 | Rev.0.8 | 2026-11-27 | xzyozi | `OPEN-05`（XXH3-64 確定）および DD/IF/TEST 連携による 4.2節の解決済み事項・関連文書リンクを更新した。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | `adapters` 実装（3.1節 POSIX/Windows 非上書き `hard_link` 原子公開方針、Parquet 符号なし論理型）を同期し、`version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-03 | xzyozi | 2.4節に `Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill` の標準ペイロード配置を追加し、`BookUpdate` 上限（既定 64B 時 3 段／最大 16 段）と不透明バイト列・末尾拡張互換方針を確定（Issue #42）。 |
+| Rev.2.0 | 2026-12-03 | xzyozi | `CONFIG_SECTION` を 64B → 72B へ拡張して `strategy_event_mask`（Issue #44）と `strategy_batch_size`（Issue #43）を追加し、`SNAPSHOT_FORMAT_MAJOR` を `2`（v2.0）へ引き上げた。 |

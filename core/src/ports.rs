@@ -178,4 +178,25 @@ pub type StrategyStatus = u32;
 pub trait Strategy {
     /// 市場イベント、`OrderAck`、`Fill` のたびに呼ばれる。
     fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus;
+
+    /// 通常実行のバッチ経路（`strategy_batch_size >= 2`、#43）で呼ばれる。
+    /// 既定実装は先頭から順に `on_event` へ委譲する。
+    fn on_events(
+        &mut self,
+        context: &mut Context<'_>,
+        headers: &[EventHeader],
+        payloads: &[u8],
+        payload_stride: usize,
+    ) -> StrategyStatus {
+        for (i, &header) in headers.iter().enumerate() {
+            let start = i.saturating_mul(payload_stride);
+            let end = start.saturating_add(payload_stride);
+            let payload = payloads.get(start..end).unwrap_or(&[]);
+            let status = self.on_event(context, EventRecord { header, payload });
+            if status != 0 {
+                return status;
+            }
+        }
+        0
+    }
 }

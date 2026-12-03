@@ -10,6 +10,7 @@ use crate::canonical::{
 use crate::config::KernelConfig;
 use crate::event::{
     ACTION_PAYLOAD_OFFSET, ACTION_STREAM_ID, EventHeader, EventRecord, event_type, flags,
+    should_notify_strategy,
 };
 use crate::hash::{sha256, xxh3_64};
 use crate::history::{HistoryRing, HistoryView};
@@ -184,6 +185,9 @@ struct Inner<F, E, S, T> {
     action_sort_scratch: Vec<usize>,
     feed_token_scratch: Vec<u8>,
     exec_state_scratch: Vec<u8>,
+    batch_headers: Vec<EventHeader>,
+    batch_payloads: Vec<u8>,
+    batch_traces: Vec<(EventHeader, bool)>,
 }
 
 /// ステップの中の失敗。`(終了コード, 詳細コード)`。
@@ -262,6 +266,11 @@ where
             usize::try_from(config.feed_token_max_bytes).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
         let exec_state_len =
             usize::try_from(config.exec_state_max_bytes).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
+        let batch_len =
+            usize::try_from(config.strategy_batch_size).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
+        let batch_payload_bytes = batch_len
+            .checked_mul(payload_len)
+            .ok_or(ERR_CAPACITY_EXCEEDED)?;
 
         let mut merge =
             MergeQueue::new(stream_count_usize, payload_len).ok_or(ERR_CAPACITY_EXCEEDED)?;
@@ -309,6 +318,9 @@ where
                 action_sort_scratch: vec![0; queue_len],
                 feed_token_scratch: vec![0; feed_token_len],
                 exec_state_scratch: vec![0; exec_state_len],
+                batch_headers: vec![EventHeader::default(); batch_len],
+                batch_payloads: vec![0; batch_payload_bytes],
+                batch_traces: vec![(EventHeader::default(), false); batch_len],
             }),
         })
     }
@@ -321,12 +333,27 @@ where
         }
     }
 
-    /// 停止条件が成立するまで `step` を繰り返す（F-003）。
+    /// 停止条件が成立するまで `step`（またはバッチ単位実行）を繰り返す（F-003）。
     pub fn run(&self, limit: RunLimit) -> StepResult {
         match self.inner.try_borrow_mut() {
             Ok(mut inner) => inner.run(limit),
             Err(_) => reentrant(),
         }
+    }
+
+    /// 最大 1 バッチ分（または `max_events` まで）のイベントを進める（#43 境界向け）。
+    /// `strategy_batch_size == 1` のときは 1 イベント処理と等価。
+    pub fn run_one_batch(&self, max_events: u64) -> StepResult {
+        match self.inner.try_borrow_mut() {
+            Ok(mut inner) => inner.run_one_batch(max_events),
+            Err(_) => reentrant(),
+        }
+    }
+
+    /// これまでに処理したイベント数を返す。ステップ実行中は `ERR_REENTRANT`。
+    pub fn processed_event_count(&self) -> Result<u64, i32> {
+        let inner = self.inner.try_borrow().map_err(|_| ERR_REENTRANT)?;
+        Ok(inner.processed_event_count)
     }
 
     /// 戦略領域へ初期値を書き込む（F-011）。最初のステップより前に限る。
@@ -803,37 +830,9 @@ where
         self.result(status, detail)
     }
 
-    fn run(&mut self, limit: RunLimit) -> StepResult {
-        let mut processed: u64 = 0;
-        loop {
-            let result = self.step();
-            if result.status != OK {
-                return result;
-            }
-            processed += 1;
-            if self.last_event_flags & flags::SNAPSHOT_TRIGGER != 0 {
-                return self.result(RUN_SNAPSHOT_REQUESTED, 0);
-            }
-            if limit.max_events != 0 && processed >= limit.max_events {
-                return self.result(RUN_LIMIT_REACHED, 0);
-            }
-        }
-    }
-
-    /// 手順表（EK-DD-001 3.1節）の手順1〜10。
-    fn step(&mut self) -> StepResult {
-        // 手順1: 状態の検査。
-        match self.state {
-            HandleState::Poisoned => return self.result(ERR_POISONED, 0),
-            HandleState::Finished => return self.result(STEP_FINISHED, 0),
-            HandleState::Ready | HandleState::Running => {}
-        }
-        // 手順2: 最小のイベントを選ぶ。
+    fn peek_next_source(&self) -> Result<Option<(Option<usize>, EventHeader)>, Failure> {
         let chosen_feed = match (self.merge.peek(), self.queue.peek_header()) {
-            (None, None) => {
-                self.state = HandleState::Finished;
-                return self.result(STEP_FINISHED, 0);
-            }
+            (None, None) => return Ok(None),
             (Some((feed_idx, _)), None) => Some(feed_idx),
             (None, Some(_)) => None,
             (Some((feed_idx, feed_head)), Some(queued)) => {
@@ -847,18 +846,278 @@ where
         let header = match chosen_feed {
             Some(feed_idx) => match self.merge.head_entry(feed_idx) {
                 Some((_, header, _)) => header,
-                None => return self.poison((ERR_PANIC, 0)),
+                None => return Err((ERR_PANIC, 0)),
             },
-            None => {
-                if !self
+            None => *self.queue.peek_header().ok_or((ERR_PANIC, 0))?,
+        };
+        Ok(Some((chosen_feed, header)))
+    }
+
+    fn emit_trace_record(
+        &mut self,
+        header: EventHeader,
+        hash_present: bool,
+    ) -> Result<(), Failure> {
+        if !self.config.trace_enabled {
+            return Ok(());
+        }
+        let state_hash = if hash_present {
+            let len = self.build_canonical(CanonicalMode::StepHash, 0)?;
+            let Some(bytes) = self.canonical_buf.get(..len) else {
+                return Err((ERR_PANIC, 0));
+            };
+            xxh3_64(bytes)
+        } else {
+            0
+        };
+        let record = TraceRecord {
+            timestamp_ns: header.timestamp_ns,
+            sequence_id: header.sequence_id,
+            stream_id: header.stream_id,
+            event_type: header.event_type,
+            event_flags: header.flags,
+            state_hash,
+            trace_flags: if hash_present {
+                TRACE_FLAG_HASH_PRESENT
+            } else {
+                0
+            },
+            reserved: [0; 6],
+        };
+        self.trace.write(&record).map_err(port_failure)
+    }
+
+    fn run(&mut self, limit: RunLimit) -> StepResult {
+        let mut processed: u64 = 0;
+        loop {
+            let remaining = if limit.max_events == 0 {
+                0
+            } else {
+                let rem = limit.max_events.saturating_sub(processed);
+                if rem == 0 {
+                    return self.result(RUN_LIMIT_REACHED, 0);
+                }
+                rem
+            };
+            let before = self.processed_event_count;
+            let result = self.run_one_batch(remaining);
+            processed = processed.saturating_add(self.processed_event_count.saturating_sub(before));
+            if result.status != OK {
+                return result;
+            }
+            if limit.max_events != 0 && processed >= limit.max_events {
+                return self.result(RUN_LIMIT_REACHED, 0);
+            }
+        }
+    }
+
+    /// 1 バッチ分（`strategy_batch_size == 1` 時は 1 イベント）を処理する。
+    fn run_one_batch(&mut self, max_events: u64) -> StepResult {
+        if self.config.strategy_batch_size <= 1 {
+            let res = self.step();
+            if res.status == OK && (self.last_event_flags & flags::SNAPSHOT_TRIGGER != 0) {
+                return self.result(RUN_SNAPSHOT_REQUESTED, 0);
+            }
+            return res;
+        }
+        match self.state {
+            HandleState::Poisoned => return self.result(ERR_POISONED, 0),
+            HandleState::Finished => return self.result(STEP_FINISHED, 0),
+            HandleState::Ready | HandleState::Running => {}
+        }
+
+        let batch_cap = usize::try_from(self.config.strategy_batch_size).unwrap_or(1);
+        let payload_len = usize::try_from(self.config.payload_record_size).unwrap_or(64);
+        let mask = self.config.strategy_event_mask;
+        let hash_interval = self.config.hash_interval;
+        let trace_enabled = self.config.trace_enabled;
+
+        let mut batch_len: usize = 0;
+        let mut events_in_turn: u64 = 0;
+
+        loop {
+            if max_events != 0 && events_in_turn >= max_events {
+                if batch_len > 0
+                    && let Err(failure) = self.flush_batch(batch_len, payload_len)
+                {
+                    return self.poison(failure);
+                }
+                return self.result(RUN_LIMIT_REACHED, 0);
+            }
+
+            let next = match self.peek_next_source() {
+                Ok(n) => n,
+                Err(failure) => return self.poison(failure),
+            };
+            let Some((chosen_feed, header)) = next else {
+                if batch_len > 0
+                    && let Err(failure) = self.flush_batch(batch_len, payload_len)
+                {
+                    return self.poison(failure);
+                }
+                self.state = HandleState::Finished;
+                return self.result(STEP_FINISHED, 0);
+            };
+
+            let kind = header.event_type;
+            let subscribed = should_notify_strategy(mask, kind);
+            if batch_len > 0 && (kind == event_type::ACTION_ARRIVAL || !subscribed) {
+                if let Err(failure) = self.flush_batch(batch_len, payload_len) {
+                    return self.poison(failure);
+                }
+                return self.result(OK, 0);
+            }
+
+            // 対象イベントをキューから取り出し、時刻・ポート・履歴を処理する。
+            if chosen_feed.is_none()
+                && !self
                     .queue
                     .pop_into(&mut self.current_header, &mut self.current_payload)
-                {
+            {
+                return self.poison((ERR_PANIC, 0));
+            }
+            if header.timestamp_ns < self.now_ns {
+                return self.poison((ERR_CAUSALITY_VIOLATION, 0));
+            }
+            self.now_ns = header.timestamp_ns;
+            self.last_event_flags = header.flags;
+
+            // バッチ用バッファへ先にペイロードを退避する（手順5/8前に安全に保持）。
+            if subscribed {
+                let start = batch_len.saturating_mul(payload_len);
+                let end = start.saturating_add(payload_len);
+                let src: &[u8] = match chosen_feed {
+                    Some(feed_idx) => self.merge.head_payload(feed_idx),
+                    None => &self.current_payload,
+                };
+                if let (Some(h_slot), Some(p_dst)) = (
+                    self.batch_headers.get_mut(batch_len),
+                    self.batch_payloads.get_mut(start..end),
+                ) {
+                    *h_slot = header;
+                    copy_bytes(p_dst, src);
+                } else {
                     return self.poison((ERR_PANIC, 0));
                 }
-                self.current_header
             }
+
+            if let Err(failure) = self.dispatch_port_and_history(chosen_feed, header) {
+                return self.poison(failure);
+            }
+            self.processed_event_count += 1;
+            events_in_turn += 1;
+
+            if let Some(feed_idx) = chosen_feed
+                && let Err(failure) = self.refill(feed_idx, header)
+            {
+                return self.poison(failure);
+            }
+
+            let hash_present = trace_enabled
+                && hash_interval != 0
+                && self.processed_event_count.is_multiple_of(hash_interval);
+
+            if !subscribed {
+                if let Err(failure) = self.emit_trace_record(header, hash_present) {
+                    return self.poison(failure);
+                }
+                if (header.flags & flags::SNAPSHOT_TRIGGER) != 0 {
+                    return self.result(RUN_SNAPSHOT_REQUESTED, 0);
+                }
+                continue;
+            }
+
+            if let Some(t_slot) = self.batch_traces.get_mut(batch_len) {
+                *t_slot = (header, hash_present);
+            } else {
+                return self.poison((ERR_PANIC, 0));
+            }
+            batch_len += 1;
+
+            let hit_trigger = (header.flags & flags::SNAPSHOT_TRIGGER) != 0;
+            let hit_eos = (header.flags & flags::END_OF_STREAM) != 0;
+            let hit_limit = max_events != 0 && events_in_turn >= max_events;
+            if batch_len >= batch_cap || hit_trigger || hit_eos || hit_limit || hash_present {
+                if let Err(failure) = self.flush_batch(batch_len, payload_len) {
+                    return self.poison(failure);
+                }
+                if hit_trigger {
+                    return self.result(RUN_SNAPSHOT_REQUESTED, 0);
+                }
+                if hit_limit {
+                    return self.result(RUN_LIMIT_REACHED, 0);
+                }
+                return self.result(OK, 0);
+            }
+        }
+    }
+
+    fn flush_batch(&mut self, batch_len: usize, payload_len: usize) -> Result<(), Failure> {
+        let total_payload_bytes = batch_len.saturating_mul(payload_len);
+        let offset = usize::try_from(self.config.strategy_arena_offset).unwrap_or(usize::MAX);
+        let size = usize::try_from(self.config.strategy_arena_size).unwrap_or(0);
+        let strategy_arena = self
+            .arena
+            .get_mut(offset..offset.saturating_add(size))
+            .unwrap_or_default();
+        let headers = self.batch_headers.get(..batch_len).ok_or((ERR_PANIC, 0))?;
+        let payloads = self
+            .batch_payloads
+            .get(..total_payload_bytes)
+            .ok_or((ERR_PANIC, 0))?;
+        let mut context = Context {
+            now_ns: self.now_ns,
+            processed_event_count: self.processed_event_count,
+            history: HistoryView::new(&self.history),
+            strategy_arena,
+            rng: &mut self.rng,
+            queue: &mut self.queue,
+            next_action_sequence_id: &mut self.next_action_sequence_id,
         };
+        let status = self
+            .strategy
+            .on_events(&mut context, headers, payloads, payload_len);
+        if status != 0 {
+            return Err((
+                ERR_STRATEGY_FAILURE,
+                i32::try_from(status).unwrap_or(i32::MAX),
+            ));
+        }
+        if self.config.trace_enabled {
+            for idx in 0..batch_len {
+                let Some(&(hdr, hp)) = self.batch_traces.get(idx) else {
+                    return Err((ERR_PANIC, 0));
+                };
+                self.emit_trace_record(hdr, hp)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 手順表（EK-DD-001 3.1節）の手順1〜10。
+    fn step(&mut self) -> StepResult {
+        // 手順1: 状態の検査。
+        match self.state {
+            HandleState::Poisoned => return self.result(ERR_POISONED, 0),
+            HandleState::Finished => return self.result(STEP_FINISHED, 0),
+            HandleState::Ready | HandleState::Running => {}
+        }
+        // 手順2: 最小のイベントを選ぶ。
+        let next = match self.peek_next_source() {
+            Ok(n) => n,
+            Err(failure) => return self.poison(failure),
+        };
+        let Some((chosen_feed, header)) = next else {
+            self.state = HandleState::Finished;
+            return self.result(STEP_FINISHED, 0);
+        };
+        if chosen_feed.is_none()
+            && !self
+                .queue
+                .pop_into(&mut self.current_header, &mut self.current_payload)
+        {
+            return self.poison((ERR_PANIC, 0));
+        }
         // 手順3: 時刻の検証（防御的）。
         if header.timestamp_ns < self.now_ns {
             return self.poison((ERR_CAUSALITY_VIOLATION, 0));
@@ -878,62 +1137,35 @@ where
             return self.poison(failure);
         }
         // 手順9: トレースと状態ハッシュ（EK-DD-001 3.1節）。
-        if self.config.trace_enabled {
-            let hash_present = self.config.hash_interval != 0
-                && self
-                    .processed_event_count
-                    .is_multiple_of(self.config.hash_interval);
-            let state_hash = if hash_present {
-                let len = match self.build_canonical(CanonicalMode::StepHash, 0) {
-                    Ok(len) => len,
-                    Err(failure) => return self.poison(failure),
-                };
-                let Some(bytes) = self.canonical_buf.get(..len) else {
-                    return self.poison((ERR_PANIC, 0));
-                };
-                xxh3_64(bytes)
-            } else {
-                0
-            };
-            let record = TraceRecord {
-                timestamp_ns: header.timestamp_ns,
-                sequence_id: header.sequence_id,
-                stream_id: header.stream_id,
-                event_type: header.event_type,
-                event_flags: header.flags,
-                state_hash,
-                trace_flags: if hash_present {
-                    TRACE_FLAG_HASH_PRESENT
-                } else {
-                    0
-                },
-                reserved: [0; 6],
-            };
-            if let Err(err) = self.trace.write(&record) {
-                return self.poison(port_failure(err));
-            }
+        let hash_present = self.config.trace_enabled
+            && self.config.hash_interval != 0
+            && self
+                .processed_event_count
+                .is_multiple_of(self.config.hash_interval);
+        if let Err(failure) = self.emit_trace_record(header, hash_present) {
+            return self.poison(failure);
         }
         // 手順10。
         self.result(OK, 0)
     }
 
-    /// 手順5〜7: `ExecutionPort`、履歴、戦略への配送。
-    fn dispatch(&mut self, chosen_feed: Option<usize>, header: EventHeader) -> Result<(), Failure> {
+    /// 手順5〜6: `ExecutionPort` の呼び出しと履歴ウィンドウへの追加。
+    fn dispatch_port_and_history(
+        &mut self,
+        chosen_feed: Option<usize>,
+        header: EventHeader,
+    ) -> Result<(), Failure> {
         let Inner {
-            config,
             now_ns,
-            processed_event_count,
             next_action_sequence_id,
             rng,
             exec,
-            strategy,
             merge,
             current_payload,
             result_header,
             result_payload,
             queue,
             history,
-            arena,
             ..
         } = self;
         let now_ns = *now_ns;
@@ -984,16 +1216,41 @@ where
         if market {
             history.push(header, payload);
         }
+        Ok(())
+    }
 
-        // 手順7: 戦略への通知。`ActionArrival` では呼ばない。
-        if market || kind == event_type::ORDER_ACK || kind == event_type::FILL {
+    /// 手順5〜7: `ExecutionPort`、履歴、戦略への配送。
+    fn dispatch(&mut self, chosen_feed: Option<usize>, header: EventHeader) -> Result<(), Failure> {
+        self.dispatch_port_and_history(chosen_feed, header)?;
+
+        // 手順7: 戦略への通知。`ActionArrival` および非購読種別は通知しない（#44）。
+        if should_notify_strategy(self.config.strategy_event_mask, header.event_type) {
+            let Inner {
+                config,
+                now_ns,
+                processed_event_count,
+                next_action_sequence_id,
+                rng,
+                strategy,
+                merge,
+                current_payload,
+                queue,
+                history,
+                arena,
+                ..
+            } = self;
+            let payload: &[u8] = match chosen_feed {
+                Some(feed_idx) => merge.head_payload(feed_idx),
+                None => current_payload,
+            };
+            let event = EventRecord { header, payload };
             let offset = usize::try_from(config.strategy_arena_offset).unwrap_or(usize::MAX);
             let size = usize::try_from(config.strategy_arena_size).unwrap_or(0);
             let strategy_arena = arena
                 .get_mut(offset..offset.saturating_add(size))
                 .unwrap_or_default();
             let mut context = Context {
-                now_ns,
+                now_ns: *now_ns,
                 processed_event_count: processed_event_count.saturating_add(1),
                 history: HistoryView::new(history),
                 strategy_arena,

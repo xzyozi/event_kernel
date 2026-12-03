@@ -16,9 +16,14 @@
 #define EK_CAPI_ABI_MAJOR 0
 
 /**
- * C ABI マイナーバージョン。
+ * C ABI マイナーバージョン（#43/#44 `EkKernelConfig` / `EkStrategyVTable` 拡張）。
  */
-#define EK_CAPI_ABI_MINOR 1
+#define EK_CAPI_ABI_MINOR 2
+
+/**
+ * 既定の戦略イベント購読ビットマスク（標準種別すべて有効）。
+ */
+#define EK_DEFAULT_STRATEGY_EVENT_MASK DEFAULT_STRATEGY_EVENT_MASK
 
 /**
  * 正常終了。
@@ -198,6 +203,14 @@ typedef struct EkKernelConfig {
      * `create` が確保する合計バイト数の上限。
      */
     uint64_t max_total_bytes;
+    /**
+     * 戦略へ通知する `event_type` の購読ビットマスク（#44、`1 << event_type`）。
+     */
+    uint32_t strategy_event_mask;
+    /**
+     * 通常実行で戦略 `on_events` へまとめて渡す最大バッチ件数（1以上、#43）。
+     */
+    uint32_t strategy_batch_size;
 } EkKernelConfig;
 
 /**
@@ -379,13 +392,22 @@ typedef struct EkStrategyVTable {
      */
     void *user_data;
     /**
-     * イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
+     * 単一イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
      */
     uint32_t (*on_event)(void *user_data,
                          const struct EkStrategyCtx *ctx,
                          const struct EkEventHeader *header,
                          const uint8_t *payload,
                          uintptr_t payload_len);
+    /**
+     * バッチ配送コールバック（`strategy_batch_size >= 2` の `ek_kernel_run` 経路、未指定時は `on_event` へ順次フォールバック）。
+     */
+    uint32_t (*on_events)(void *user_data,
+                          const struct EkStrategyCtx *ctx,
+                          const struct EkEventHeader *headers,
+                          const uint8_t *payloads,
+                          uintptr_t payload_stride,
+                          uintptr_t count);
 } EkStrategyVTable;
 
 /**
