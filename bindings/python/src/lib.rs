@@ -1013,17 +1013,17 @@ impl ExecutionPort for PyExecPortAdapter {
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
             PyExecKind::Native(sim) => {
-                let rnd = rng.next_u64();
+                let _rnd = rng.next_u64();
                 let mut payload = vec![0u8; event.payload.len()];
-                if payload.len() >= 8 {
-                    payload[..8].copy_from_slice(&rnd.to_le_bytes());
-                }
-                if payload.len() >= 24 {
-                    payload[16..24].copy_from_slice(&1000i64.to_le_bytes());
-                }
-                if payload.len() >= 32 {
-                    payload[24..32].copy_from_slice(&1i64.to_le_bytes());
-                }
+                ek_adapters::write_standard_fill_payload(
+                    &mut payload,
+                    event.header.sequence_id,
+                    0,
+                    1,
+                    1000,
+                    1,
+                    0,
+                );
                 let mut hdr = event.header;
                 hdr.timestamp_ns = event.header.timestamp_ns.saturating_add(sim.delay_ns);
                 hdr.event_type = event_type::FILL;

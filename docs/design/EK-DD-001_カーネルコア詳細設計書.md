@@ -5,9 +5,9 @@ document_number: "EK-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "approved"
-version: "1.1"
+version: "1.2"
 created_at: "2026-11-25"
-updated_at: "2026-12-02"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "カーネルコア（core）のハンドル操作、イベントループ、ポートと戦略の呼び出し契約、状態遷移、エラーコード、機能テスト要件を定義し、実装と境界層の不整合を防ぐため"
@@ -557,7 +557,7 @@ sequenceDiagram
 | `state_digest` の定義                 | 【解決済み】[EK-IF-001 4.1.1節](./EK-IF-001_IF仕様書.md) および DS 2.5節に従い `core`（`Kernel::state_digest`）を実装済み      | EK-IF-001                                    |
 | バッチ単位のコールバック              | ADR-003 5.1-2 のバッチ単位の呼び出しを、`Strategy` にどう載せるか。`core` の契約は、イベント単位の `on_event` を基準とする   | EK-IF-001 4.2節（V-01 計測後に確定）         |
 | 戦略への通知の購読                    | 戦略が、通知を受ける `event_type` を選べるようにするか（現在は、市場イベント、`OrderAck`、`Fill` のすべて）                | 本書の次の版                                 |
-| `event_type` ごとのペイロード         | `ActionArrival` 以外のペイロードの配置                                                                                     | DS の次の版                                  |
+| `event_type` ごとのペイロード         | 【解決済み】[EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md) で `Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill` の標準配置を定義した（`core` 自体は不透明バイト列を維持） | EK-DS-001                                    |
 
 ---
 
@@ -590,3 +590,4 @@ sequenceDiagram
 | Rev.0.6 | 2026-11-27 | xzyozi | `core/` 実装（`v0.0.1`）で判明した詳細補完（パッケージ名 `event-kernel-core`、`poll_result`、ポート戻り値の `stream_id`/`payload_idx` 上書き、`ExecutionPort` への `&mut Prng`、`TraceSink::write_header`、優先順位、`Action.payload` 詰め・長さ超過、`Finished` 時 `init_strategy_arena`、`ERR_REENTRANT` 戻り値等）および `EK-IF-001` / `EK-TEST-001` 参照・`TC-ID` 対応を反映した。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | 4クレート統合および全試験項目（`TC-001`〜`TC-026`）・`OPEN-06` 確定を受け、`version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-02 | xzyozi | 5.3節「ペイロードのコピーの性能」を、`TC-017` / `RUN-005`（QG-008）の計測結果に基づき解決済みにし、3.1節の注記を同期した（Issue #46）。 |
+| Rev.1.2 | 2026-12-03 | xzyozi | 5.3節「`event_type` ごとのペイロード」を [EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md) の標準配置定義に基づき解決済みへ更新した（Issue #42）。 |

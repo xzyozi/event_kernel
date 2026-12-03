@@ -372,6 +372,14 @@ def test_tc021_v02_arrow_pycapsule_zero_copy_release_and_digest() -> None:
     reader = pa.RecordBatchReader.from_stream(fills_stream)
     pa_table = reader.read_all()
     assert pa_table.num_rows == 3
+    fills_dict = pa_table.to_pydict()
+    # ActionArrival の sequence_id (0, 2, 4) が action_id に格納される
+    assert fills_dict["action_id"] == [0, 2, 4]
+    assert fills_dict["instrument_id"] == [0, 0, 0]
+    assert fills_dict["side"] == [1, 1, 1]
+    assert fills_dict["fill_price"] == [1000, 1000, 1000]
+    assert fills_dict["fill_qty"] == [1, 1, 1]
+    assert fills_dict["fee"] == [0, 0, 0]
     # ゼロコピー検証: timestamp_ns 列の C Data Interface バッファポインタが一致する
     col0_buf = pa_table.column(0).chunk(0).buffers()[1]
     assert col0_buf is not None
@@ -494,14 +502,16 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
         rnd_val = ctypes.c_uint64(0)
         if lib.ek_prng_next_u64(prng_ptr, ctypes.byref(rnd_val)) != 0:
             return -20
+        src = hdr_ptr[0]
         buf = bytearray(pl_len)
         if pl_len >= 8:
-            buf[0:8] = struct.pack("<Q", rnd_val.value)
+            buf[0:8] = struct.pack("<Q", src.sequence_id)
+        if pl_len >= 13:
+            buf[12:13] = struct.pack("<b", 1)
         if pl_len >= 24:
             buf[16:24] = struct.pack("<q", 1000)
         if pl_len >= 32:
             buf[24:32] = struct.pack("<q", 1)
-        src = hdr_ptr[0]
         fill_hdr = EkEventHeader(
             src.timestamp_ns + 5,
             src.sequence_id,

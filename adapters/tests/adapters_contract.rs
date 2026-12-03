@@ -452,3 +452,140 @@ fn hardening_rejects_corrupt_exec_state_oversized_payload_and_bad_trace() {
         ERR_SNAPSHOT_INVALID
     );
 }
+
+#[test]
+fn sim_execution_produces_ds_fill_layout_and_feeds_preserve_standard_payloads() {
+    use ek_core::Prng;
+
+    // 1. SimExecutionAdapter が EK-DS-001 2.4節の標準 Fill レイアウトを出力すること
+    let mut exec = SimExecutionAdapter::new(5, 12_345, 7);
+    let mut rng = Prng::from_seed(99);
+    let arrival_pl = [0u8; 64];
+    let arrival_hdr = EventHeader {
+        timestamp_ns: 1_000,
+        sequence_id: 42,
+        stream_id: ek_core::ACTION_STREAM_ID,
+        event_type: event_type::ACTION_ARRIVAL,
+        flags: 0,
+        payload_idx: 0,
+    };
+    exec.on_arrival(
+        ek_core::EventRecord {
+            header: arrival_hdr,
+            payload: &arrival_pl,
+        },
+        &mut rng,
+    )
+    .expect("on_arrival");
+
+    let mut fill_hdr = EventHeader::default();
+    let mut fill_pl = [0xFFu8; 64];
+    assert!(exec.poll_result(&mut fill_hdr, &mut fill_pl).expect("poll"));
+    assert_eq!(fill_hdr.event_type, event_type::FILL);
+    assert_eq!(fill_hdr.timestamp_ns, 1_005);
+    assert_eq!(u64::from_le_bytes(fill_pl[0..8].try_into().unwrap()), 42);
+    assert_eq!(u32::from_le_bytes(fill_pl[8..12].try_into().unwrap()), 0);
+    assert_eq!(fill_pl[12] as i8, 1);
+    assert_eq!(&fill_pl[13..16], &[0u8; 3]);
+    assert_eq!(
+        i64::from_le_bytes(fill_pl[16..24].try_into().unwrap()),
+        12_345
+    );
+    assert_eq!(i64::from_le_bytes(fill_pl[24..32].try_into().unwrap()), 7);
+    assert_eq!(i64::from_le_bytes(fill_pl[32..40].try_into().unwrap()), 0);
+    assert_eq!(&fill_pl[40..64], &[0u8; 24]);
+
+    // 2. DS 2.4節の 64B 標準市場イベント（Tick/Bar/BookUpdate(3段)/Indicator/Timer）を
+    // CsvFeed / BinarySoaFeed / ParquetFeed がビット単位で往復できること
+    let mut tick_pl = [0u8; 64];
+    tick_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
+    tick_pl[4] = (-1i8) as u8;
+    tick_pl[8..16].copy_from_slice(&15_000i64.to_le_bytes());
+    tick_pl[16..24].copy_from_slice(&5i64.to_le_bytes());
+
+    let mut bar_pl = [0u8; 64];
+    bar_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
+    bar_pl[8..16].copy_from_slice(&100i64.to_le_bytes());
+    bar_pl[16..24].copy_from_slice(&120i64.to_le_bytes());
+    bar_pl[24..32].copy_from_slice(&90i64.to_le_bytes());
+    bar_pl[32..40].copy_from_slice(&110i64.to_le_bytes());
+    bar_pl[40..48].copy_from_slice(&500i64.to_le_bytes());
+
+    let mut book_pl = [0u8; 64];
+    book_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
+    book_pl[4] = 3; // level_count = 3 (64B 上限)
+    book_pl[5] = 1; // IsSnapshot
+    book_pl[6..8].copy_from_slice(&0b101u16.to_le_bytes()); // Ask, Bid, Ask
+    for i in 0..3usize {
+        let base = 8 + i * 16;
+        book_pl[base..base + 8].copy_from_slice(&(10_000 + i as i64).to_le_bytes());
+        book_pl[base + 8..base + 16].copy_from_slice(&((i + 1) as i64 * 10).to_le_bytes());
+    }
+
+    let mut ind_pl = [0u8; 64];
+    ind_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
+    ind_pl[4..8].copy_from_slice(&7u32.to_le_bytes());
+    ind_pl[8..16].copy_from_slice(&420_000i64.to_le_bytes());
+    ind_pl[16..20].copy_from_slice(&(-4i32).to_le_bytes());
+    ind_pl[20..24].copy_from_slice(&14u32.to_le_bytes());
+
+    let mut timer_pl = [0u8; 64];
+    timer_pl[0..8].copy_from_slice(&99u64.to_le_bytes());
+    timer_pl[8..16].copy_from_slice(&777u64.to_le_bytes());
+
+    let market_recs: Vec<EventInputRecord> = [
+        (event_type::TICK, tick_pl),
+        (event_type::BAR, bar_pl),
+        (event_type::BOOK_UPDATE, book_pl),
+        (event_type::INDICATOR, ind_pl),
+        (event_type::TIMER, timer_pl),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(idx, (et, pl))| EventInputRecord {
+        header: EventHeader {
+            timestamp_ns: (idx as i64 + 1) * 100,
+            sequence_id: idx as u64 + 1,
+            stream_id: 0,
+            event_type: et,
+            flags: 0,
+            payload_idx: 0,
+        },
+        payload: pl.to_vec(),
+    })
+    .collect();
+
+    let temp = TempDirGuard::new("std-payloads");
+    let pq_path = temp.path.join("std.parquet");
+    let bin_path = temp.path.join("std.ekbin");
+    write_parquet_events(&pq_path, &market_recs).unwrap();
+    BinarySoaFeed::write_file(&bin_path, &market_recs, 64).unwrap();
+    let mut csv_text =
+        String::from("timestamp_ns,sequence_id,stream_id,event_type,flags,payload_hex\n");
+    for rec in &market_recs {
+        let hex: String = rec.payload.iter().map(|b| format!("{b:02x}")).collect();
+        csv_text.push_str(&format!(
+            "{},{},{},{},{},{hex}\n",
+            rec.header.timestamp_ns,
+            rec.header.sequence_id,
+            rec.header.stream_id,
+            rec.header.event_type,
+            rec.header.flags,
+        ));
+    }
+
+    let mut feeds: [Box<dyn EventFeedPort>; 3] = [
+        Box::new(ParquetFeed::from_path(&pq_path).unwrap()),
+        Box::new(BinarySoaFeed::from_path(&bin_path).unwrap()),
+        Box::new(CsvFeed::from_str_csv(&csv_text).unwrap()),
+    ];
+    for feed in &mut feeds {
+        for expected in &market_recs {
+            let mut hdr = EventHeader::default();
+            let mut pl = [0u8; 64];
+            feed.pop_next(&mut hdr, &mut pl).unwrap();
+            assert_eq!(hdr, expected.header);
+            assert_eq!(pl.as_slice(), expected.payload.as_slice());
+        }
+    }
+}
