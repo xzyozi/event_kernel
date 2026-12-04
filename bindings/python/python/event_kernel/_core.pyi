@@ -43,10 +43,8 @@ class KernelConfig:
         strategy_arena_size: int = 0,
         action_queue_capacity: int = 1024,
         payload_record_size: int = 64,
-        price_scale_exp: int = -2,
-        qty_scale_exp: int = -2,
         prng_seed: int = 0,
-        exec_state_max_bytes: int = 1024,
+        env_state_max_bytes: int = 1024,
         feed_token_max_bytes: int = 4096,
         hash_interval: int = 0,
         trace_enabled: bool = False,
@@ -67,13 +65,9 @@ class KernelConfig:
     @property
     def payload_record_size(self) -> int: ...
     @property
-    def price_scale_exp(self) -> int: ...
-    @property
-    def qty_scale_exp(self) -> int: ...
-    @property
     def prng_seed(self) -> int: ...
     @property
-    def exec_state_max_bytes(self) -> int: ...
+    def env_state_max_bytes(self) -> int: ...
     @property
     def feed_token_max_bytes(self) -> int: ...
     @property

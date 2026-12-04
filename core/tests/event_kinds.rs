@@ -146,13 +146,13 @@ struct EchoExec {
     pending: Option<i64>,
 }
 
-impl ExecutionPort for EchoExec {
+impl EnvironmentPort for EchoExec {
     fn on_arrival(&mut self, event: EventRecord<'_>, _rng: &mut Prng) -> Result<(), PortError> {
         self.pending = Some(event.header.timestamp_ns);
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         _event: EventRecord<'_>,
         _history: HistoryView<'_>,

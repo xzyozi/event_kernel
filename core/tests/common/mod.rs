@@ -14,10 +14,8 @@ pub fn config() -> KernelConfig {
         strategy_arena_size: 64,
         action_queue_capacity: 16,
         payload_record_size: PAYLOAD,
-        price_scale_exp: -2,
-        qty_scale_exp: 0,
         prng_seed: 1,
-        exec_state_max_bytes: 64,
+        env_state_max_bytes: 64,
         feed_token_max_bytes: 16,
         hash_interval: 0,
         trace_enabled: false,
@@ -127,7 +125,7 @@ impl FillNextExec {
     }
 }
 
-impl ExecutionPort for FillNextExec {
+impl EnvironmentPort for FillNextExec {
     fn on_arrival(&mut self, event: EventRecord<'_>, _rng: &mut Prng) -> Result<(), PortError> {
         let now = event.header.timestamp_ns;
         self.record(event_type::ACTION_ARRIVAL, now, None);
@@ -136,7 +134,7 @@ impl ExecutionPort for FillNextExec {
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,

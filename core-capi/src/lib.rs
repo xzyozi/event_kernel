@@ -11,15 +11,15 @@ use core::slice;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ek_core::{
-    Action, DEFAULT_STRATEGY_EVENT_MASK, EventFeedPort, EventHeader, EventRecord, ExecutionPort,
+    Action, DEFAULT_STRATEGY_EVENT_MASK, EnvironmentPort, EventFeedPort, EventHeader, EventRecord,
     FeedPosition, HandleState, HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit,
     SnapshotPort, StepResult, Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
 };
 
-/// C ABI メジャーバージョン。
-pub const EK_CAPI_ABI_MAJOR: u32 = 0;
-/// C ABI マイナーバージョン（#43/#44 `EkKernelConfig` / `EkStrategyVTable` 拡張）。
-pub const EK_CAPI_ABI_MINOR: u32 = 2;
+/// C ABI メジャーバージョン（#57 `EkKernelConfig`・`EkEnvVTable` 汎用化に伴い 1.0 へ引き上げ）。
+pub const EK_CAPI_ABI_MAJOR: u32 = 1;
+/// C ABI マイナーバージョン。
+pub const EK_CAPI_ABI_MINOR: u32 = 0;
 /// 既定の戦略イベント購読ビットマスク（標準種別すべて有効）。
 pub const EK_DEFAULT_STRATEGY_EVENT_MASK: u32 = DEFAULT_STRATEGY_EVENT_MASK;
 
@@ -103,14 +103,10 @@ pub struct EkKernelConfig {
     pub action_queue_capacity: u32,
     /// ペイロードレコード長（8の倍数かつ16以上）。
     pub payload_record_size: u32,
-    /// 価格小数スケール指数（0以下）。
-    pub price_scale_exp: i32,
-    /// 数量小数スケール指数（0以下）。
-    pub qty_scale_exp: i32,
     /// PRNG シード。
     pub prng_seed: u64,
-    /// `EXEC_STATE` 最大バイト数（8の倍数）。
-    pub exec_state_max_bytes: u32,
+    /// 環境状態セクション最大バイト数（8の倍数）。
+    pub env_state_max_bytes: u32,
     /// 位置トークン最大バイト数（1以上）。
     pub feed_token_max_bytes: u32,
     /// 状態ハッシュ計算間隔（0は無効）。
@@ -307,10 +303,10 @@ pub struct EkFeedVTable {
     >,
 }
 
-/// 約定ポート vtable（EK-IF-001 4.1.2節）。
+/// 外部環境ポート vtable（EK-IF-001 4.1.2節）。
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct EkExecVTable {
+pub struct EkEnvVTable {
     /// コールバック側ユーザーデータ。
     pub user_data: *mut c_void,
     /// `ActionArrival` 到達通知。
@@ -323,8 +319,8 @@ pub struct EkExecVTable {
             prng: *mut EkPrng,
         ) -> i32,
     >,
-    /// 市場イベント通知。
-    pub on_market_event: Option<
+    /// 観測イベント通知。
+    pub on_observation: Option<
         unsafe extern "C-unwind" fn(
             user_data: *mut c_void,
             header: *const EkEventHeader,
@@ -515,8 +511,8 @@ impl EventFeedPort for CFeedPort {
     }
 }
 
-struct CExecPort {
-    vtable: EkExecVTable,
+struct CEnvPort {
+    vtable: EkEnvVTable,
     history_scratch: Vec<EkEventHeader>,
 }
 
@@ -531,7 +527,7 @@ fn fill_history_scratch(scratch: &mut Vec<EkEventHeader>, history: HistoryView<'
     u32::try_from(scratch.len()).unwrap_or(u32::MAX)
 }
 
-impl ExecutionPort for CExecPort {
+impl EnvironmentPort for CEnvPort {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         let Some(f) = self.vtable.on_arrival else {
             return Err(PortError(EK_ERR_INVALID_ARGUMENT));
@@ -550,13 +546,13 @@ impl ExecutionPort for CExecPort {
         if rc == 0 { Ok(()) } else { Err(PortError(rc)) }
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,
         rng: &mut Prng,
     ) -> Result<(), PortError> {
-        let Some(f) = self.vtable.on_market_event else {
+        let Some(f) = self.vtable.on_observation else {
             return Err(PortError(EK_ERR_INVALID_ARGUMENT));
         };
         let header = EkEventHeader::from(event.header);
@@ -851,7 +847,7 @@ impl Strategy for CStrategy {
 
 /// C ABI 用カーネル不透明ハンドル。
 pub struct EkKernelHandle {
-    kernel: Kernel<CFeedPort, CExecPort, CStrategy, Option<CTraceSink>>,
+    kernel: Kernel<CFeedPort, CEnvPort, CStrategy, Option<CTraceSink>>,
 }
 
 fn validate_config(cfg: &EkKernelConfig) -> Result<KernelConfig, i32> {
@@ -869,10 +865,8 @@ fn validate_config(cfg: &EkKernelConfig) -> Result<KernelConfig, i32> {
         strategy_arena_size: cfg.strategy_arena_size,
         action_queue_capacity: cfg.action_queue_capacity,
         payload_record_size: cfg.payload_record_size,
-        price_scale_exp: cfg.price_scale_exp,
-        qty_scale_exp: cfg.qty_scale_exp,
         prng_seed: cfg.prng_seed,
-        exec_state_max_bytes: cfg.exec_state_max_bytes,
+        env_state_max_bytes: cfg.env_state_max_bytes,
         feed_token_max_bytes: cfg.feed_token_max_bytes,
         hash_interval: cfg.hash_interval,
         trace_enabled: cfg.trace_enabled == 1,
@@ -955,14 +949,14 @@ pub unsafe extern "C" fn ek_kernel_create(
     config: *const EkKernelConfig,
     feeds: *const EkFeedVTable,
     feed_count: usize,
-    exec_vtable: *const EkExecVTable,
+    env_vtable: *const EkEnvVTable,
     trace_vtable: *const EkTraceVTable,
     strategy_vtable: *const EkStrategyVTable,
     out_handle: *mut *mut EkKernelHandle,
 ) -> i32 {
     if config.is_null()
         || feeds.is_null()
-        || exec_vtable.is_null()
+        || env_vtable.is_null()
         || strategy_vtable.is_null()
         || out_handle.is_null()
         || feed_count == 0
@@ -987,10 +981,10 @@ pub unsafe extern "C" fn ek_kernel_create(
             }
             feed_ports.push(CFeedPort { vtable: *v });
         }
-        let exec_v = unsafe { *exec_vtable };
-        if exec_v.on_arrival.is_none()
-            || exec_v.on_market_event.is_none()
-            || exec_v.poll_result.is_none()
+        let env_v = unsafe { *env_vtable };
+        if env_v.on_arrival.is_none()
+            || env_v.on_observation.is_none()
+            || env_v.poll_result.is_none()
         {
             return EK_ERR_INVALID_ARGUMENT;
         }
@@ -1009,8 +1003,8 @@ pub unsafe extern "C" fn ek_kernel_create(
         };
 
         let hist_cap = usize::try_from(core_cfg.history_ring_len).unwrap_or(0);
-        let exec_port = CExecPort {
-            vtable: exec_v,
+        let env_port = CEnvPort {
+            vtable: env_v,
             history_scratch: Vec::with_capacity(hist_cap),
         };
         let batch_cap = usize::try_from(core_cfg.strategy_batch_size).unwrap_or(1);
@@ -1020,7 +1014,7 @@ pub unsafe extern "C" fn ek_kernel_create(
             batch_headers_scratch: Vec::with_capacity(batch_cap),
         };
 
-        match Kernel::create_multi_with_trace(core_cfg, feed_ports, exec_port, strategy, trace_sink)
+        match Kernel::create_multi_with_trace(core_cfg, feed_ports, env_port, strategy, trace_sink)
         {
             Ok(kernel) => {
                 let boxed = Box::new(EkKernelHandle { kernel });

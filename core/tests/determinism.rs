@@ -156,7 +156,7 @@ impl StatefulExec {
     }
 }
 
-impl ExecutionPort for StatefulExec {
+impl EnvironmentPort for StatefulExec {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         self.pending += 1;
         self.last_draw = rng.next_u64();
@@ -164,7 +164,7 @@ impl ExecutionPort for StatefulExec {
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         _history: HistoryView<'_>,

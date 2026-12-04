@@ -11,12 +11,12 @@ struct DrawingExec {
     draws: Vec<u64>,
 }
 
-impl ExecutionPort for DrawingExec {
+impl EnvironmentPort for DrawingExec {
     fn on_arrival(&mut self, _event: EventRecord<'_>, _rng: &mut Prng) -> Result<(), PortError> {
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         _event: EventRecord<'_>,
         _history: HistoryView<'_>,

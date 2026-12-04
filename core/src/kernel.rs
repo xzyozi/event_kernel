@@ -16,7 +16,7 @@ use crate::hash::{sha256, xxh3_64};
 use crate::history::{HistoryRing, HistoryView};
 use crate::merge::MergeQueue;
 use crate::ports::{
-    EventFeedPort, ExecutionPort, NoTraceSink, PortError, SnapshotPort, Strategy, TraceSink,
+    EnvironmentPort, EventFeedPort, NoTraceSink, PortError, SnapshotPort, Strategy, TraceSink,
 };
 use crate::prng::Prng;
 use crate::queue::ActionQueue;
@@ -200,7 +200,7 @@ fn port_failure(error: PortError) -> Failure {
 impl<F, E, S> Kernel<F, E, S, NoTraceSink>
 where
     F: EventFeedPort,
-    E: ExecutionPort,
+    E: EnvironmentPort,
     S: Strategy,
 {
     /// 単一外部フィード・トレース出力なしのカーネルを作成する（F-001）。
@@ -223,7 +223,7 @@ where
 impl<F, E, S, T> Kernel<F, E, S, T>
 where
     F: EventFeedPort,
-    E: ExecutionPort,
+    E: EnvironmentPort,
     S: Strategy,
     T: TraceSink,
 {
@@ -265,7 +265,7 @@ where
         let feed_token_len =
             usize::try_from(config.feed_token_max_bytes).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
         let exec_state_len =
-            usize::try_from(config.exec_state_max_bytes).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
+            usize::try_from(config.env_state_max_bytes).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
         let batch_len =
             usize::try_from(config.strategy_batch_size).map_err(|_| ERR_CAPACITY_EXCEEDED)?;
         let batch_payload_bytes = batch_len
@@ -532,7 +532,7 @@ fn intake<F: EventFeedPort>(
     // DD に定めのない検査（縦切り計画 H4 の記録を参照）。
     if header.timestamp_ns != timestamp_ns
         || header.stream_id != expected_stream_id
-        || !event_type::is_market(header.event_type)
+        || !event_type::is_observation(header.event_type)
     {
         return Err((ERR_PORT_FAILURE, 0));
     }
@@ -562,7 +562,7 @@ fn decode_section_count(section: &[u8]) -> Option<usize> {
 impl<F, E, S, T> Inner<F, E, S, T>
 where
     F: EventFeedPort,
-    E: ExecutionPort,
+    E: EnvironmentPort,
     S: Strategy,
     T: TraceSink,
 {
@@ -1176,12 +1176,12 @@ where
         };
         let event = EventRecord { header, payload };
         let kind = header.event_type;
-        let market = event_type::is_market(kind);
+        let observation = event_type::is_observation(kind);
 
-        // 手順5: `ExecutionPort` の呼び出しと、結果の検査。
-        if market || kind == event_type::ACTION_ARRIVAL {
-            if market {
-                exec.on_market_event(event, HistoryView::new(history), rng)
+        // 手順5: `EnvironmentPort` の呼び出しと、結果の検査。
+        if observation || kind == event_type::ACTION_ARRIVAL {
+            if observation {
+                exec.on_observation(event, HistoryView::new(history), rng)
                     .map_err(port_failure)?;
             } else {
                 exec.on_arrival(event, rng).map_err(port_failure)?;
@@ -1213,8 +1213,8 @@ where
             }
         }
 
-        // 手順6: 市場イベントだけを履歴へ追加する。
-        if market {
+        // 手順6: 観測イベントだけを履歴へ追加する。
+        if observation {
             history.push(header, payload);
         }
         Ok(())

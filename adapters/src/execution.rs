@@ -1,9 +1,9 @@
-//! 決定論的シミュレーション約定アダプタ（`ExecutionPort` 実装）。
+//! 決定論的シミュレーション約定アダプタ（`EnvironmentPort` 実装）。
 
 use std::collections::VecDeque;
 
 use ek_core::{
-    ERR_PORT_FAILURE, EventHeader, EventRecord, ExecutionPort, HistoryView, PortError, Prng,
+    ERR_PORT_FAILURE, EnvironmentPort, EventHeader, EventRecord, HistoryView, PortError, Prng,
     event_type,
 };
 
@@ -72,7 +72,7 @@ pub fn write_standard_fill_payload(
     }
 }
 
-impl ExecutionPort for SimExecutionAdapter {
+impl EnvironmentPort for SimExecutionAdapter {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         let _rnd = rng.next_u64();
         let mut payload = vec![0u8; event.payload.len()];
@@ -93,7 +93,7 @@ impl ExecutionPort for SimExecutionAdapter {
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         _event: EventRecord<'_>,
         _history: HistoryView<'_>,
