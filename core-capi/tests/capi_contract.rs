@@ -6,7 +6,7 @@ use core::mem::size_of;
 use ek_capi::{
     EK_CAPI_ABI_MAJOR, EK_CAPI_ABI_MINOR, EK_DEFAULT_STRATEGY_EVENT_MASK, EK_ERR_INVALID_ARGUMENT,
     EK_ERR_PANIC, EK_ERR_POISONED, EK_ERR_REENTRANT, EK_ERR_STRATEGY_FAILURE, EK_OK,
-    EK_RUN_LIMIT_REACHED, EK_STEP_FINISHED, EkAction, EkEventHeader, EkExecVTable, EkFeedVTable,
+    EK_RUN_LIMIT_REACHED, EK_STEP_FINISHED, EkAction, EkEnvVTable, EkEventHeader, EkFeedVTable,
     EkKernelConfig, EkKernelHandle, EkPrng, EkSnapVTable, EkStepResult, EkStrategyCtx,
     EkStrategyVTable, ek_capi_abi_version, ek_kernel_capture, ek_kernel_create, ek_kernel_destroy,
     ek_kernel_init_strategy_arena, ek_kernel_read_strategy_arena, ek_kernel_restore, ek_kernel_run,
@@ -267,10 +267,10 @@ fn tr_if_006_destroy_inside_callback_is_rejected_as_reentrant() {
         validate_position: None,
         seek: Some(feed_seek),
     };
-    let exec = EkExecVTable {
+    let exec = EkEnvVTable {
         user_data: exec_data.cast(),
         on_arrival: Some(exec_on_arrival),
-        on_market_event: Some(exec_on_market),
+        on_observation: Some(exec_on_market),
         poll_result: Some(exec_poll),
         capture_state: None,
         validate_state: None,
@@ -320,10 +320,8 @@ fn default_cfg() -> EkKernelConfig {
         strategy_arena_size: 32,
         action_queue_capacity: 16,
         payload_record_size: 32,
-        price_scale_exp: -2,
-        qty_scale_exp: -2,
         prng_seed: 12345,
-        exec_state_max_bytes: 64,
+        env_state_max_bytes: 64,
         feed_token_max_bytes: 64,
         hash_interval: 1,
         trace_enabled: 0,
@@ -360,10 +358,10 @@ fn tr_if_001_and_002_abi_version_and_invalid_argument_guards() {
         validate_position: None,
         seek: Some(feed_seek),
     };
-    let exec = EkExecVTable {
+    let exec = EkEnvVTable {
         user_data: core::ptr::null_mut(),
         on_arrival: Some(exec_on_arrival),
-        on_market_event: Some(exec_on_market),
+        on_observation: Some(exec_on_market),
         poll_result: Some(exec_poll),
         capture_state: None,
         validate_state: None,
@@ -432,10 +430,10 @@ fn tr_if_003_through_005_run_capture_restore_and_panic_poison_recovery() {
         validate_position: None,
         seek: Some(feed_seek),
     };
-    let exec = EkExecVTable {
+    let exec = EkEnvVTable {
         user_data: exec_data.cast(),
         on_arrival: Some(exec_on_arrival),
-        on_market_event: Some(exec_on_market),
+        on_observation: Some(exec_on_market),
         poll_result: Some(exec_poll),
         capture_state: None,
         validate_state: None,
@@ -602,10 +600,10 @@ fn capi_supports_batch_callback_and_event_mask() {
         validate_position: None,
         seek: Some(feed_seek),
     };
-    let exec = EkExecVTable {
+    let exec = EkEnvVTable {
         user_data: exec_data.cast(),
         on_arrival: Some(exec_on_arrival),
-        on_market_event: Some(exec_on_market),
+        on_observation: Some(exec_on_market),
         poll_result: Some(exec_poll),
         capture_state: None,
         validate_state: None,
@@ -897,10 +895,10 @@ fn capi_e2e_multifeed_hybrid_batch_mask_action_capture_restore_parity() {
             seek: Some(typed_feed_seek),
         },
     ];
-    let exec = EkExecVTable {
+    let exec = EkEnvVTable {
         user_data: exec_data.cast(),
         on_arrival: Some(q_exec_on_arrival),
-        on_market_event: Some(exec_on_market),
+        on_observation: Some(exec_on_market),
         poll_result: Some(q_exec_poll),
         capture_state: None,
         validate_state: None,

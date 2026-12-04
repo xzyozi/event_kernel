@@ -31,7 +31,7 @@ fn clock_is_unset_until_first_event() {
 
 #[test]
 fn invalid_fields_are_rejected() {
-    let cases: [fn(&mut KernelConfig); 11] = [
+    let cases: [fn(&mut KernelConfig); 9] = [
         |c| c.history_ring_len = 0,
         |c| c.arena_size = 63,
         |c| c.strategy_arena_offset = 4,
@@ -39,8 +39,6 @@ fn invalid_fields_are_rejected() {
         |c| c.action_queue_capacity = 0,
         |c| c.payload_record_size = 8,
         |c| c.payload_record_size = 20,
-        |c| c.price_scale_exp = 1,
-        |c| c.qty_scale_exp = 1,
         |c| c.feed_token_max_bytes = 0,
         |c| c.trace_enabled = true,
     ];

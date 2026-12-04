@@ -7,7 +7,7 @@ use crate::config::KernelConfig;
 use crate::event::EventHeader;
 use crate::history::HistoryRing;
 use crate::merge::MergeQueue;
-use crate::ports::{EventFeedPort, ExecutionPort, PortError};
+use crate::ports::{EnvironmentPort, EventFeedPort, PortError};
 use crate::prng::Prng;
 use crate::queue::ActionQueue;
 use crate::status::{ERR_PANIC, ERR_PORT_FAILURE, ERR_SNAPSHOT_UNSUPPORTED};
@@ -64,7 +64,7 @@ pub(crate) enum CanonicalMode {
 }
 
 /// 正準セクション列を `scratch.buf` へ書き込み、書き込んだバイト数を返す。
-pub(crate) fn write_canonical_sections<F: EventFeedPort, E: ExecutionPort>(
+pub(crate) fn write_canonical_sections<F: EventFeedPort, E: EnvironmentPort>(
     inputs: &CanonicalInputs<'_, F, E>,
     mode: CanonicalMode,
     scratch: &mut CanonicalScratch<'_>,
@@ -212,11 +212,9 @@ fn write_config(
     c.write_u64(config.strategy_arena_size)?;
     c.write_u32(config.action_queue_capacity)?;
     c.write_u32(config.payload_record_size)?;
-    c.write_i32(config.price_scale_exp)?;
-    c.write_i32(config.qty_scale_exp)?;
     c.write_u16(PRNG_ALGORITHM_XOSHIRO256)?;
     c.write_u16(0)?;
-    c.write_u32(config.exec_state_max_bytes)?;
+    c.write_u32(config.env_state_max_bytes)?;
     c.write_u32(config.feed_token_max_bytes)?;
     c.write_u32(0)?;
     c.write_u32(config.strategy_event_mask)?;
@@ -293,10 +291,6 @@ impl<'a> Cursor<'a> {
     }
 
     fn write_u64(&mut self, v: u64) -> Result<(), Failure> {
-        self.write_bytes(&v.to_le_bytes())
-    }
-
-    fn write_i32(&mut self, v: i32) -> Result<(), Failure> {
         self.write_bytes(&v.to_le_bytes())
     }
 

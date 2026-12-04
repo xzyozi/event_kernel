@@ -20,14 +20,10 @@ pub struct KernelConfig {
     pub action_queue_capacity: u32,
     /// ペイロードのバイト数。16以上の8の倍数。
     pub payload_record_size: u32,
-    /// 価格の小数点の位置。0以下。
-    pub price_scale_exp: i32,
-    /// 数量の小数点の位置。0以下。
-    pub qty_scale_exp: i32,
     /// PRNG のシード。
     pub prng_seed: u64,
-    /// `EXEC_STATE` の最大バイト数。8の倍数。
-    pub exec_state_max_bytes: u32,
+    /// 環境状態セクションの最大バイト数。8の倍数。
+    pub env_state_max_bytes: u32,
     /// 位置トークンの最大バイト数。1以上。
     pub feed_token_max_bytes: u32,
     /// 状態ハッシュの間隔（処理済みイベント数）。0は計算しない。
@@ -53,9 +49,7 @@ impl KernelConfig {
             && self.action_queue_capacity >= 1
             && self.payload_record_size.is_multiple_of(8)
             && self.payload_record_size >= 16
-            && self.price_scale_exp <= 0
-            && self.qty_scale_exp <= 0
-            && self.exec_state_max_bytes.is_multiple_of(8)
+            && self.env_state_max_bytes.is_multiple_of(8)
             && self.feed_token_max_bytes >= 1
             && self.strategy_batch_size >= 1
             && (!self.trace_enabled || has_trace_sink);
@@ -90,8 +84,8 @@ impl KernelConfig {
         let queue = u64::from(self.action_queue_capacity);
         let history = u64::from(self.history_ring_len);
         let token = round_up8(u64::from(self.feed_token_max_bytes))?;
-        let exec_state = round_up8(u64::from(self.exec_state_max_bytes))?;
-        let fixed: u64 = 64 + 16 * 9 + 72 + 24 + 40;
+        let env_state = round_up8(u64::from(self.env_state_max_bytes))?;
+        let fixed: u64 = 64 + 16 * 9 + 64 + 24 + 40;
         fixed
             .checked_add(self.arena_size)?
             .checked_add(streams.checked_mul(record.checked_add(8)?)?)?
@@ -102,7 +96,7 @@ impl KernelConfig {
                     .checked_mul(token.checked_add(16)?)?
                     .checked_add(8)?,
             )?
-            .checked_add(exec_state.checked_add(8)?)
+            .checked_add(env_state.checked_add(8)?)
     }
 
     /// 確保量（EK-DD-001 2.3節）。スナップショットの最大サイズ（EK-DS-001 2.3節）と、

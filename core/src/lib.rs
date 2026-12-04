@@ -38,7 +38,7 @@ pub use hash::{Sha256, sha256, xxh3_64};
 pub use history::HistoryView;
 pub use kernel::{Action, CLOCK_UNSET_NS, Context, HandleState, Kernel, RunLimit, StepResult};
 pub use ports::{
-    EventFeedPort, ExecutionPort, FeedPosition, NoTraceSink, PortError, SnapshotPort, Strategy,
+    EnvironmentPort, EventFeedPort, FeedPosition, NoTraceSink, PortError, SnapshotPort, Strategy,
     StrategyStatus, TraceSink,
 };
 pub use prng::Prng;

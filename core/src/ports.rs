@@ -70,14 +70,14 @@ impl<F: EventFeedPort + ?Sized> EventFeedPort for Box<F> {
     }
 }
 
-/// 約定判定（F-009）。
-pub trait ExecutionPort {
+/// 外部環境（F-009、約定・シミュレーション等の応答生成ポート）。
+pub trait EnvironmentPort {
     /// `ActionArrival` を配送するときに呼ばれる。
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError>;
 
-    /// 市場イベントを配送するときに、履歴への追加と戦略への通知より前に呼ばれる。
+    /// 観測イベントを配送するときに、履歴への追加と戦略への通知より前に呼ばれる。
     /// `history` は、今のイベントを含まない。
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,

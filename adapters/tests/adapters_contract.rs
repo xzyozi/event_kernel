@@ -10,7 +10,7 @@ use ek_adapters::{
 };
 use ek_core::{
     Action, Context, ERR_INVALID_ARGUMENT, ERR_PORT_FAILURE, ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO,
-    EventFeedPort, EventHeader, EventRecord, ExecutionPort, Kernel, KernelConfig, PortError,
+    EnvironmentPort, EventFeedPort, EventHeader, EventRecord, Kernel, KernelConfig, PortError,
     RUN_SNAPSHOT_REQUESTED, RunLimit, STEP_FINISHED, SnapshotPort, Strategy, StrategyStatus,
     TraceHeader, TraceRecord, event_type, flags,
 };
@@ -89,10 +89,8 @@ fn test_config(trace_enabled: bool) -> KernelConfig {
         strategy_arena_size: 256,
         action_queue_capacity: 64,
         payload_record_size: 32,
-        price_scale_exp: -2,
-        qty_scale_exp: 0,
         prng_seed: 12345,
-        exec_state_max_bytes: 1024,
+        env_state_max_bytes: 1024,
         feed_token_max_bytes: 64,
         hash_interval: 1,
         trace_enabled,

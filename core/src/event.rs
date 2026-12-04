@@ -51,20 +51,20 @@ pub mod event_type {
     /// 約定結果。
     pub const FILL: u16 = 18;
 
-    /// 市場イベント（1〜15）かどうか。
+    /// 観測イベント（1〜15）かどうか。
+    /// 1〜5 以外（6〜15）も観測イベントであり、ペイロードの意味は利用側が定める。
     #[inline]
-    pub const fn is_market(event_type: u16) -> bool {
+    pub const fn is_observation(event_type: u16) -> bool {
         matches!(event_type, 1..=15)
     }
 
-    /// 観測イベント（1〜15）かどうか。`is_market` と同じ判定で、金融以外の用途向けの呼び名。
-    /// 表に名前のある 1〜5 以外（6〜15）も観測で、ペイロードの意味は利用側が定める。
+    /// 市場イベント（1〜15）かどうか。`is_observation` と同じ判定（後方互換別名）。
     #[inline]
-    pub const fn is_observation(event_type: u16) -> bool {
-        is_market(event_type)
+    pub const fn is_market(event_type: u16) -> bool {
+        is_observation(event_type)
     }
 
-    /// 応答イベント（17〜31）かどうか。`ExecutionPort` が返す結果の種別範囲。
+    /// 応答イベント（17〜31）かどうか。`EnvironmentPort` が返す結果の種別範囲。
     /// `OrderAck`（17）と `Fill`（18）を含み、19〜31 は名前を持たず、意味は利用側が定める。
     #[inline]
     pub const fn is_response(event_type: u16) -> bool {

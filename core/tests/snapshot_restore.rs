@@ -127,7 +127,7 @@ impl StatefulExec {
     }
 }
 
-impl ExecutionPort for StatefulExec {
+impl EnvironmentPort for StatefulExec {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         self.pending += 1;
         self.last_draw = rng.next_u64();
@@ -135,7 +135,7 @@ impl ExecutionPort for StatefulExec {
         Ok(())
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         _history: HistoryView<'_>,
@@ -526,9 +526,15 @@ fn restore_validation_apply_failures_and_poisoned_recovery() {
     assert_eq!(kernel.capture(&mut port), ERR_POISONED);
 
     // 1. 形式破損（magic, format_major, sha256 破損）は ERR_SNAPSHOT_INVALID、状態不変。
+    assert_eq!(&valid_blob[4..6], &SNAPSHOT_FORMAT_MAJOR.to_le_bytes());
     let mut bad_magic = valid_blob.clone();
     bad_magic[0] = b'X';
     assert_eq!(kernel.restore(&bad_magic), ERR_SNAPSHOT_INVALID);
+    assert_eq!(kernel.state(), HandleState::Poisoned);
+
+    let mut bad_major = valid_blob.clone();
+    bad_major[4..6].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(kernel.restore(&bad_major), ERR_SNAPSHOT_INVALID);
     assert_eq!(kernel.state(), HandleState::Poisoned);
 
     let mut bad_sha = valid_blob.clone();
@@ -602,6 +608,20 @@ fn restore_validation_apply_failures_and_poisoned_recovery() {
     )
     .unwrap();
     assert_eq!(mismatch_batch.restore(&valid_blob), ERR_SNAPSHOT_MISMATCH);
+
+    let mut mismatch_env_cfg = config();
+    mismatch_env_cfg.env_state_max_bytes = 128;
+    let mismatch_env = Kernel::create(
+        mismatch_env_cfg,
+        SeekableFeed::new(vec![feed_event(10, 0, 0, 0)]),
+        StatefulExec::new(),
+        BranchingStrategy {
+            latency_ns: 3,
+            seen_history_lens: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(mismatch_env.restore(&valid_blob), ERR_SNAPSHOT_MISMATCH);
 
     // 5. 検証フェーズ（validate_position / validate_state）失敗は ERR_SNAPSHOT_MISMATCH で状態不変。
     let mut bad_pos_feed = SeekableFeed::new(vec![feed_event(10, 0, 0, 0)]);

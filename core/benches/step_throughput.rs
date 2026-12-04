@@ -55,7 +55,7 @@ struct NextEventFill {
     fills: u64,
 }
 
-impl ExecutionPort for NextEventFill {
+impl EnvironmentPort for NextEventFill {
     #[inline]
     fn on_arrival(&mut self, _event: EventRecord<'_>, _rng: &mut Prng) -> Result<(), PortError> {
         self.pending += 1;
@@ -63,7 +63,7 @@ impl ExecutionPort for NextEventFill {
     }
 
     #[inline]
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         _h: HistoryView<'_>,
@@ -180,10 +180,8 @@ fn run_bench_streams(
         strategy_arena_size: 4096,
         action_queue_capacity: 1024,
         payload_record_size: PAYLOAD as u32,
-        price_scale_exp: -2,
-        qty_scale_exp: 0,
         prng_seed: 1,
-        exec_state_max_bytes: 64,
+        env_state_max_bytes: 64,
         feed_token_max_bytes: 16,
         hash_interval,
         trace_enabled,
