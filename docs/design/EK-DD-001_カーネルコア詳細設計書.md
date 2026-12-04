@@ -5,9 +5,9 @@ document_number: "EK-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "approved"
-version: "1.4"
+version: "1.6"
 created_at: "2026-11-25"
-updated_at: "2026-12-03"
+updated_at: "2026-12-04"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "カーネルコア（core）のハンドル操作、イベントループ、ポートと戦略の呼び出し契約、状態遷移、エラーコード、機能テスト要件を定義し、実装と境界層の不整合を防ぐため"
@@ -52,11 +52,11 @@ related_documents:
 | 履歴ウィンドウに入れるイベント                   | 市場イベント（`event_type` 1〜15）だけを入れる。システムイベントは入れない                                       | 2.5節 |
 | `ExecutionPort` が今の市場イベントを参照する方法 | 今のイベントを引数で渡す。履歴には、そのイベントを含めない。履歴には、現在時刻以下の過去の市場イベントだけが入る | 2.7節 |
 | 戦略インターフェース                             | `on_event`（単発）および `on_events`（ハイブリッドバッチ）の2メソッド。戻り値は `StrategyStatus`                       | 2.8節 |
-| 戦略への通知の対象                               | 市場イベント、`OrderAck`、`Fill`（`strategy_event_mask` で購読対象を選択可、既定は全通知）。`ActionArrival` は通知しない | 2.8節 |
+| 戦略への通知の対象                               | 観測イベント（市場イベント）と応答イベント（`OrderAck`、`Fill` を含む 17〜31）（`strategy_event_mask` で購読対象を選択可、既定は全通知）。`ActionArrival` は通知しない | 2.8節 |
 | アクションの到達イベントの形式                   | `event_type` 16。ペイロードの配置は、DS 2.4節を正本とする                                                        | 2.3節 |
 | システムストリームの ID                          | アクションキューの仮想ストリームは `0xFFFF_FF00`。同一時刻では、外部フィードの後に配送する                       | 2.5節 |
 | `sequence_id` の検証                             | 外部ストリームごとに、`(timestamp_ns, sequence_id)` が厳密に増加することを検証する。違反は致命的                 | 3.1節 |
-| `ExecutionPort` の結果の検査                     | 時刻が現在時刻以上で、`event_type` が `OrderAck` または `Fill` であること。違反は致命的                          | 3.1節 |
+| `ExecutionPort` の結果の検査                     | 時刻が現在時刻以上で、`event_type` が応答（17〜31。`OrderAck`、`Fill` を含む）であること。違反は致命的                          | 3.1節 |
 | `hash_interval` の単位                           | 処理済みイベント数。`processed_event_count` が倍数になるたびに計算する                                           | 2.3節 |
 | `restore` の手順                                 | 検証フェーズ（状態を変更しない）と適用フェーズに分ける。`Poisoned` からの `restore` を許可する                   | 3.3節 |
 | 再入の検出                                       | `core` のハンドルが、`RefCell` の `try_borrow_mut` で検出する                                                    | 3.2節 |
@@ -232,7 +232,7 @@ related_documents:
 | 項目             | 内容                                                                                                                                                                                     |
 | :--------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `now_ns`         | 現在の論理時刻                                                                                                                                                                           |
-| `history`        | 履歴ウィンドウの読み取り専用ビュー。現在時刻以下の市場イベントだけを含む。市場イベントの通知では、今のイベントも含む。`OrderAck` と `Fill` の通知では、今のイベントは履歴にない（2.5節） |
+| `history`        | 履歴ウィンドウの読み取り専用ビュー。現在時刻以下の市場イベントだけを含む。市場イベントの通知では、今のイベントも含む。応答（`OrderAck`、`Fill` など 17〜31）の通知では、今のイベントは履歴にない（2.5節） |
 | `strategy_arena` | `StrategyArena` の書き込み可能ビュー。コールバック中のみ有効（ADR-003 5.1-7）                                                                                                            |
 | `rng`            | 決定論 PRNG への参照。戦略は、これ以外の乱数源を使わない                                                                                                                                 |
 | `submit_action`  | F-004 を呼ぶ手段                                                                                                                                                                         |
@@ -298,7 +298,7 @@ related_documents:
 
 | 操作              | 呼び出されるとき                                               | 契約                                                                                                                                                                                                                                           |
 | :---------------- | :------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `on_arrival`      | `ActionArrival` イベントを配送するとき                         | 引数は、到達イベントの `EVENT_RECORD`（2.3節）と `&mut Prng`。内部状態を更新する。結果（`OrderAck`、`Fill`）を、結果バッファへ積んでよい                                                                                                               |
+| `on_arrival`      | `ActionArrival` イベントを配送するとき                         | 引数は、到達イベントの `EVENT_RECORD`（2.3節）と `&mut Prng`。内部状態を更新する。結果（応答 17〜31。`OrderAck`、`Fill` を含む）を、結果バッファへ積んでよい                                                                                                               |
 | `on_market_event` | 市場イベントを配送するとき（履歴への追加と戦略への通知より前） | 引数は、今の市場イベントの `EVENT_RECORD`、履歴ウィンドウの読み取り専用ビュー、および `&mut Prng`。**今のイベントは、履歴に含まれない**。履歴には、これより前に処理した現在時刻以下の市場イベントだけが入る。待機中のアクションの約定を判定し、結果を積んでよい |
 | `poll_result`     | `on_arrival` と `on_market_event` の直後に結果が尽きるまで繰り返す | 積まれた結果を、**生成した順**に1件ずつ `core` のバッファへ書き出し、`bool`（有無）を返す（動的確保をしないため）。同じ入力と状態からは、同じ順序で返さなければならない。`core` は、返された順に `sequence_id` を振り、`stream_id` を `0xFFFF_FF00`、`payload_idx` を `0` に上書きする |
 | `capture_state`   | `capture` のとき                                               | 内部状態を、決定的な直列化（DS 2.3節）で返す。長さは `exec_state_max_bytes` 以下                                                                                                                                                               |
@@ -306,7 +306,7 @@ related_documents:
 | `validate_state`  | `restore` の検証フェーズ                                       | バイト列が復元できるかを検査する。状態を変更しない                                                                                                                                                                                             |
 
 - 約定価格は、約定判定の時刻以前に確定した市場データだけから決める（要件定義書 FR-04-2）。「次バー始値で約定」のような規則は、到達後に最初に届いたバーの市場イベント（今のイベント）の価格を使って、`on_market_event` で約定させる。
-- 結果の `event_type` は `OrderAck`（17）または `Fill`（18）で、時刻は現在時刻以上でなければならない。`core` は、返された結果をこの条件で検査する（3.1節の手順5）。結果の時刻は到達時刻以上で、到達時刻は提出時刻より `latency_ns`（1以上）だけ後なので、提出時刻と同一時刻に確定することはない（要件定義書 5.2節の `ExecutionPort` の制約を満たす）。
+- 結果の `event_type` は応答（17〜31。`OrderAck`（17）、`Fill`（18）を含み、19〜31 は名前を持たず意味は利用側が決める。[EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md)）で、時刻は現在時刻以上でなければならない。`core` は、返された結果をこの条件で検査する（3.1節の手順5）。結果の時刻は到達時刻以上で、到達時刻は提出時刻より `latency_ns`（1以上）だけ後なので、提出時刻と同一時刻に確定することはない（要件定義書 5.2節の `ExecutionPort` の制約を満たす）。
 - 乱数が必要な場合は、`core` が渡す PRNG を使う。独自の乱数源を使わない。
 
 #### `ClockPort`
@@ -336,9 +336,8 @@ related_documents:
 
 - **メソッド**: 単一イベント用 `on_event(context, event) -> StrategyStatus` と、通常実行バッチ用 `on_events(context, headers, payloads, payload_stride) -> StrategyStatus`（既定実装は `on_event` へ順次委譲）。初期化は `init_strategy_arena`（F-011）で行い、終了処理は設けない。
 - **呼び出される条件**: 次のイベントのうち、`strategy_event_mask` の対応ビット（`1 << event_type`）が立っているものを手順7で通知する（Issue #44）。非購読のイベントでも手順5（`ExecutionPort`）・手順6（履歴ウィンドウ）・手順8/9（補充・トレース・状態ハッシュ）は従来どおり実行し、決定論性を保つ。
-  - 市場イベント（`event_type` 1〜15）
-  - `OrderAck`（17）
-  - `Fill`（18）
+  - 市場イベント（`event_type` 1〜15）。表に名前のない 6〜15 も含む
+  - 応答イベント（`event_type` 17〜31）。`OrderAck`（17）、`Fill`（18）と、名前のない 19〜31
 - **呼び出されない条件**: `ActionArrival`（16）は、`ExecutionPort` が内部で扱うためマスク値に関わらず戦略へ通知しない。
 - **通常実行バッチ契約（Issue #43 案A・ハイブリッド方式）**:
   - `strategy_batch_size == 1`（既定）時は 1 イベントごとに `on_event` を呼ぶ。
@@ -382,7 +381,7 @@ flowchart TD
     Clock --> Kind{"イベントの種類"}
     Kind -->|"市場"| ExecMkt["on_market_event"]
     Kind -->|"ActionArrival"| ExecArr["on_arrival"]
-    Kind -->|"OrderAck または Fill"| Notify
+    Kind -->|"応答（17〜31）"| Notify
     ExecMkt --> Poll["poll_results、結果の検査、アクションキューへ追加"]
     ExecArr --> Poll
     Poll --> Which{"市場イベントか"}
@@ -405,9 +404,9 @@ flowchart TD
 |   2   | 外部フィードの先頭とアクションキューの先頭から、`(timestamp_ns, stream_id, sequence_id)` が最小のイベントを選ぶ。何もなければ `Finished` に遷移し、`STEP_FINISHED` を返す                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | なし（先頭は `create` と手順8で取り込み済み）                                                                                                             |
 |   3   | **検証**: 選んだイベントの `timestamp_ns` が現在時刻より小さければ `ERR_CAUSALITY_VIOLATION`。イベントを処理せずに `Poisoned` へ遷移する。この検査は防御的なもので、通常は手順8で検出済みのため到達しない。時刻の逆行と連番の検証は、手順8の取り込み時に行う（`restore` の後も、スナップショットに保存した先頭が「直前のイベント」になるので、追加の状態は要らない）                                                                                                                                                                                                                                                                                                          | `Poisoned`                                                                                                                                                |
 |   4   | `ClockPort` を、イベントの時刻へ進める。時刻の検査は手順3で済んでいるので、ここでは失敗しない。外部フィードの先頭の補充は、手順8で行う                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | なし（手順3で検査済み）                                                                                                                                   |
-|   5   | イベントの種類に応じて、`ExecutionPort` を呼ぶ。市場イベントは `on_market_event`、`ActionArrival` は `on_arrival`。`OrderAck` と `Fill` は呼ばない。呼び出しの直後に `poll_results` で結果を受け取り、1件ずつ検査する（`event_type` が `OrderAck` または `Fill`、時刻が現在時刻以上）。検査を通った結果を、返された順にアクションキューへ入れる                                                                                                                                                                                                                                                                                                                               | 検査に違反した結果の時刻は `ERR_CAUSALITY_VIOLATION`、`event_type` は `ERR_PORT_FAILURE`。キューに入らなければ `ERR_RESULT_OVERFLOW`。いずれも `Poisoned` |
+|   5   | イベントの種類に応じて、`ExecutionPort` を呼ぶ。市場イベントは `on_market_event`、`ActionArrival` は `on_arrival`。`OrderAck` と `Fill` は呼ばない。呼び出しの直後に `poll_results` で結果を受け取り、1件ずつ検査する（`event_type` が応答の 17〜31、時刻が現在時刻以上）。検査を通った結果を、返された順にアクションキューへ入れる                                                                                                                                                                                                                                                                                                                               | 検査に違反した結果の時刻は `ERR_CAUSALITY_VIOLATION`、`event_type` は `ERR_PORT_FAILURE`。キューに入らなければ `ERR_RESULT_OVERFLOW`。いずれも `Poisoned` |
 |   6   | 市場イベントだけを、履歴ウィンドウへ追加する（満杯なら、最古を上書きする）。`ActionArrival`、`OrderAck`、`Fill` は追加しない                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | なし                                                                                                                                                      |
-|   7   | 市場イベント、`OrderAck`、`Fill` のうち `strategy_event_mask` に合致する種別について、戦略の `on_event`（または `run` バッチ時の `on_events`）を呼ぶ（2.8節）。非購読種別・`ActionArrival` では呼ばない。コールバック中に F-004 を呼べ、終了時にビューを無効化する（`ViewGuard`） | 戦略が1以上を返した場合は `ERR_STRATEGY_FAILURE`（`detail` に値）。`Poisoned` |
+|   7   | 市場イベントと応答（`OrderAck`、`Fill` を含む 17〜31）のうち `strategy_event_mask` に合致する種別について、戦略の `on_event`（または `run` バッチ時の `on_events`）を呼ぶ（2.8節）。非購読種別・`ActionArrival` では呼ばない。コールバック中に F-004 を呼べ、終了時にビューを無効化する（`ViewGuard`） | 戦略が1以上を返した場合は `ERR_STRATEGY_FAILURE`（`detail` に値）。`Poisoned` |
 |   8   | **先頭の補充と検証**: 手順2で選んだイベントが外部フィードのものなら、そのフィードに `peek_next_timestamp` を呼び、「なし」でなければ `pop_next` で次のイベントを取り込み、先頭を更新する（ペイロードをコピーする）。システムストリームのイベントなら、何もしない。取り込んだイベントを検査し、`peek_next_timestamp` との時刻不一致、登録順と異なる `stream_id`、または市場イベント（`event_type` 1〜15）以外の場合は `ERR_PORT_FAILURE` とする。また、今のイベント（同じストリームの直前のイベント）と比べて時刻が小さければ `ERR_CAUSALITY_VIOLATION`、時刻が同じで `sequence_id` が増えていなければ `ERR_SEQUENCE_VIOLATION` とする。いずれも、取り込んだイベントを処理せずに `Poisoned` へ遷移する。今のイベントの処理は、手順7までに終わっており、`processed_event_count` に数えている。このステップのトレースは出力されない | `ERR_CAUSALITY_VIOLATION`、`ERR_SEQUENCE_VIOLATION`、`ERR_PORT_FAILURE`。いずれも `Poisoned`                                                              |
 |   9   | `trace_enabled` なら、トレースレコードを出力する。`processed_event_count`（処理後の値）が `hash_interval` の倍数なら、手順8の補充と検証が済んだ後の状態（`capture` が保存する状態と同じ）から、状態ハッシュを計算して付ける。`hash_interval` が0なら、計算しない                                                                                                                                                                                                                                                                                                                                                                                                              | 出力の失敗は `ERR_PORT_FAILURE`。`Poisoned`                                                                                                               |
 |  10   | `Ready` に戻り、`OK` を返す                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | なし                                                                                                                                                      |
@@ -416,7 +415,7 @@ flowchart TD
 - **入力の違反の見え方**: 時刻の逆行と連番の違反は、違反したイベントの1つ前のイベントを処理したステップの手順8で検出する。そのステップは、1つ前のイベントを手順7まで処理し終えており、`processed_event_count` に数えている。そのステップのトレースは出力されない（状態が `Poisoned` になるため）。違反したイベントは、処理されない（AC-01）。`Poisoned` のハンドルは、`restore` で復旧する。
 - **ペイロードのコピー**: 手順8（と `create`）で、`core` が自分のレコード領域へコピーする。復元後に、`core` が外部のペイロードを参照することはない。コピーを含む標準ベンチマーク（QG-008、`payload_record_size` 64）で NFR-03 を満たすことを確認済みである（EK-TEST-001 `TC-017` / `RUN-005`）。
 - **`hash_interval` と `restore`**: `processed_event_count` は、スナップショットの `CLOCK` セクションに保存され、復元で戻る。このため、ハッシュを計算するステップは、復元の前後で変わらない。
-- **無限ループが起きない理由**: `OrderAck` と `Fill` では `ExecutionPort` を呼ばないので、結果が新しい結果を生まない。戦略が出すアクションの `latency_ns` は1以上なので、到達イベントの時刻は必ず進む。
+- **無限ループが起きない理由**: 応答（`OrderAck`、`Fill` など 17〜31）では `ExecutionPort` を呼ばないので、結果が新しい結果を生まない。戦略が出すアクションの `latency_ns` は1以上なので、到達イベントの時刻は必ず進む。
 
 ### 3.2 ハンドルの状態と操作
 
@@ -505,7 +504,7 @@ sequenceDiagram
 | `ERR_SNAPSHOT_UNSUPPORTED` |  -8   | 回復可能                        | `capture` で、位置を戻せないフィードがある。`EXEC_STATE` または位置トークンが最大長を超える                                                                 | 条件を満たせば安全             | 変化なし                                        | 設定を直す、または別のデータ源を使う                                     | 状態を変更しない                           |
 | `ERR_SNAPSHOT_INVALID`     |  -9   | 回復可能                        | `restore` の形式検査に失敗                                                                                                                                  | 正しいスナップショットなら安全 | 変化なし                                        | 別のスナップショットを使う                                               | 状態を変更しない                           |
 | `ERR_SNAPSHOT_MISMATCH`    |  -10  | 回復可能                        | `restore` の設定または外部ポートの検証に失敗                                                                                                                | 設定を合わせれば安全           | 変化なし                                        | 設定を合わせる                                                           | 状態を変更しない                           |
-| `ERR_PORT_FAILURE`         |  -11  | 致命的（`create` では初期化時） | ポートの操作が失敗した（`peek_next_timestamp`、`pop_next`、`seek`、`TraceSink` の書き込みなど）。`ExecutionPort` の結果の `event_type` が不正               | `restore` の後は安全           | `Poisoned`（`create` ではハンドルが作られない） | アダプタの原因を調べる                                                   | 途中の状態は保証しない                     |
+| `ERR_PORT_FAILURE`         |  -11  | 致命的（`create` では初期化時） | ポートの操作が失敗した（`peek_next_timestamp`、`pop_next`、`seek`、`TraceSink` の書き込みなど）。`ExecutionPort` の結果の `event_type` が応答の範囲（17〜31）外               | `restore` の後は安全           | `Poisoned`（`create` ではハンドルが作られない） | アダプタの原因を調べる                                                   | 途中の状態は保証しない                     |
 | `ERR_RESULT_OVERFLOW`      |  -12  | 致命的                          | `ExecutionPort` の結果が、アクションキューに入らない                                                                                                        | 再試行しない                   | `Poisoned`                                      | `action_queue_capacity` を増やす                                         | 同上                                       |
 | `ERR_STRATEGY_FAILURE`     |  -13  | 致命的                          | 戦略が1以上の `StrategyStatus` を返した。Python 戦略の例外を含む                                                                                            | 再試行しない                   | `Poisoned`                                      | 戦略を直す。`detail` に戦略の値が入る                                    | 同上                                       |
 | `ERR_SNAPSHOT_IO`          |  -14  | 回復可能                        | `SnapshotPort` の `store` が失敗した（`load` の失敗は、境界層が返す）                                                                                       | 保存先が回復すれば安全         | 変化なし                                        | 保存先を確認する                                                         | 状態を変更しない                           |
@@ -540,14 +539,16 @@ sequenceDiagram
 | TR-016 | F-002、F-005 | 同じ入力、同じシード、同じ設定で、全セクションの SHA-256 とトレースログのハッシュが一致する（AC-04、AC-07）                                                                                                                                                                                                                                                                                | 正常             | `TC-015` (`EK-TEST-001`)  |
 | TR-017 | F-001、F-002 | PRNG が、同じシードから同じ系列を出し、状態が `CLOCK` と並んで保存、復元される（FR-05-1）                                                                                                                                                                                                                                                                                                  | 正常             | `TC-010` (`EK-TEST-001`)  |
 | TR-018 | F-001        | `create` が全外部フィードの先頭を取り込む。取り込みが失敗した場合は `ERR_PORT_FAILURE` を返し、ハンドルを作らない                                                                                                                                                                                                                                                                          | 正常、異常       | `TC-001` (`EK-TEST-001`)  |
-| TR-019 | F-002、F-009 | `ExecutionPort` の結果の時刻が現在時刻より小さい場合は `ERR_CAUSALITY_VIOLATION`、`event_type` が不正な場合は `ERR_PORT_FAILURE` を返し、`Poisoned` になる。結果は、返された順に `sequence_id` が振られる                                                                                                                                                                                  | 異常、正常       | `TC-009` (`EK-TEST-001`)  |
-| TR-020 | F-002        | 履歴ウィンドウに入るのは、市場イベントだけである。`ActionArrival`、`OrderAck`、`Fill` は入らない。戦略へ通知されるのは、市場イベント、`OrderAck`、`Fill`（`strategy_event_mask` による絞り込み可）で、`ActionArrival` は通知されない                                                                                                                                                                                                | 正常             | `TC-006` (`EK-TEST-001`)  |
+| TR-019 | F-002、F-009 | `ExecutionPort` の結果の時刻が現在時刻より小さい場合は `ERR_CAUSALITY_VIOLATION`、`event_type` が応答の範囲（17〜31）外の場合は `ERR_PORT_FAILURE` を返し、`Poisoned` になる。範囲内なら、表に名前のない値（19〜31）も受け付ける。結果は、返された順に `sequence_id` が振られる                                                                                                                                                                                  | 異常、正常       | `TC-009` (`EK-TEST-001`)  |
+| TR-020 | F-002        | 履歴ウィンドウに入るのは、市場イベントだけである。`ActionArrival`、`OrderAck`、`Fill` は入らない。戦略へ通知されるのは、市場イベントと応答（17〜31。`OrderAck`、`Fill` を含む）（`strategy_event_mask` による絞り込み可）で、`ActionArrival` は通知されない                                                                                                                                                                                                | 正常             | `TC-006` (`EK-TEST-001`)  |
 | TR-021 | F-002        | `hash_interval` が N のとき、`processed_event_count` が N の倍数になるステップだけ、ハッシュが付く。ハッシュは、先頭の補充（手順8）の後の状態から計算し、その状態を `capture` したバイト列から DS 2.5節の方法で計算した値と一致する。`restore` の前後で、ハッシュを付けるステップが変わらない                                                                                              | 正常、境界       | `TC-010` (`EK-TEST-001`)  |
 | TR-022 | F-011、F-012 | `init_strategy_arena` は、`Ready` で `processed_event_count` が0のときだけ成功する。それ以外は `ERR_INVALID_ARGUMENT`。`read_strategy_arena` は、呼び出し側のバッファへコピーし、状態を変えず、確保しない                                                                                                                                                                                  | 正常、境界、異常 | `TC-026` (`EK-TEST-001`)  |
 | TR-023 | F-005、F-006 | `SnapshotPort` の `store` が失敗すると `ERR_SNAPSHOT_IO` を返し、状態もハンドルの状態も変えない。`load` の失敗は境界層の機能で、IF/API 仕様書の要件とする                                                                                                                                                                                                                                  | 異常             | `TC-011` (`EK-TEST-001`)  |
 | TR-024 | F-004        | 現在時刻 + `latency_ns` が `i64` の範囲を超える場合に `ERR_INVALID_ARGUMENT` を返し、状態を変えない。`ClockPort` の `advance_to` が現在時刻より小さい値を拒否する                                                                                                                                                                                                                          | 正常、境界、異常 | `TC-007` (`EK-TEST-001`)  |
 | TR-027 | F-003、F-010 | `strategy_batch_size >= 2` の `run` で最大 `strategy_batch_size` 件の `on_events` バッチが実行され、`ActionArrival`・非購読ギャップ・`SnapshotTrigger`・`EndOfStream`・`hash_interval`・`max_events` で確定フラッシュし、ステップ中ヒープ確保 0 回および失敗時 `CONFIG` 不一致 `ERR_SNAPSHOT_MISMATCH` を守る | 正常、境界、異常 | `TC-027` (`EK-TEST-001`)  |
 | TR-028 | F-002、F-010 | `strategy_event_mask` で非購読にした `event_type` は戦略へ通知されないが、`ExecutionPort`・`HistoryView`・`processed_event_count`・`state_digest`・トレースは従来どおり更新され、`restore` 時は `ERR_SNAPSHOT_MISMATCH` で不一致を拒否する | 正常、異常       | `TC-027` (`EK-TEST-001`)  |
+| TR-029 | F-002、F-009 | `ExecutionPort` の結果は、`event_type` が応答の範囲（17〜31）内なら、表に名前のない値（19〜31）も受け付けて、戦略へ通知する（`strategy_event_mask` で選択可）。範囲外（0、1〜16、32 以上）は `ERR_PORT_FAILURE` で `Poisoned` になる。結果は履歴ウィンドウに入らない | 正常、境界、異常 | `TC-028` (`EK-TEST-001`) |
+| TR-030 | F-005、F-006 | 表に名前のない観測（6〜15）と応答（19〜31）を含む状態を `capture` し、`restore` で `ERR_SNAPSHOT_INVALID` にならず復元できる。復元後の実行は、中断なしの実行と状態ハッシュが一致する。範囲外（0、32 以上）の `event_type` を含むスナップショットは `ERR_SNAPSHOT_INVALID` で拒否する | 正常、異常 | `TC-028` (`EK-TEST-001`) |
 
 ### 5.2 適用する品質ゲート
 
@@ -603,3 +604,4 @@ sequenceDiagram
 | Rev.1.3 | 2026-12-03 | xzyozi | 2.3節・4.1節・5.3節で `ExecutionPort` 結果用予約方式を案B（`ERR_RESULT_OVERFLOW` 停止仕様確定＋`action_queue_capacity` 算出目安明記、`CONFIG` 不変）として解決済みにした（Issue #45）。 |
 | Rev.1.4 | 2026-12-03 | xzyozi | `strategy_batch_size`（ハイブリッドバッチ `on_events`、#43 案A）と `strategy_event_mask`（通知購読フィルタ、#44）を 2.3/2.8/3.1/3.3/5.1/5.3節へ反映し、スナップショット v2.0 と同期した。 |
 | Rev.1.5 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.3節・2.2節・2.5節・3.1節フロー図・5.1節（TR-020）の記載を `on_events` バッチ実行および `strategy_event_mask` 仕様と同期した。 |
+| Rev.1.6 | 2026-12-04 | xzyozi | `ExecutionPort` の結果として受け付ける `event_type` を、`OrderAck`（17）と `Fill`（18）だけから、応答の範囲 17〜31 に広げた（1.3節、2.2節、2.7節、2.8節、3.1節フロー図・手順5・手順7、4.1節 `ERR_PORT_FAILURE`、5.1節 TR-019・TR-020）。名前のない種別の保存・復元を TR-029・TR-030 として追加した。スナップショットの形式は変わらない（EK-DS-001 Rev.2.2）。 |

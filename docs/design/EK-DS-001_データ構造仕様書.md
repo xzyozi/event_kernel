@@ -5,9 +5,9 @@ document_number: "EK-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "approved"
-version: "2.0"
+version: "2.2"
 created_at: "2026-11-25"
-updated_at: "2026-12-03"
+updated_at: "2026-12-04"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "イベントヘッダ、スナップショットのバイナリ形式、トレースログの保存形式、状態ハッシュの対象範囲、永続化の原子書き込み契約を定義するため"
@@ -332,6 +332,15 @@ erDiagram
 |      18      | `Fill`          | システム | 約定結果                             |
 
 - 1〜15 は市場イベント、16〜31 はシステムイベントに予約する。32 以上は将来用とする。
+- **区分と、表に名前のない値**: 次の3区分に分ける。区分の範囲内の値は、表に名前がなくても有効な `event_type` とし、`core` はペイロードの中身を解釈しない（意味は利用側が決める）。
+
+  | 区分 | 範囲 | 表に名前のある値 | `core` の扱い |
+  | :--- | :---: | :--- | :--- |
+  | 観測（市場イベント。金融以外では観測） | 1〜15 | `Tick`（1）〜`Timer`（5） | 外部フィードが供給できる。`ExecutionPort` の `on_market_event` を呼び、履歴ウィンドウへ入れ、戦略へ通知する |
+  | アクションの到達 | 16 | `ActionArrival` | `ExecutionPort` の `on_arrival` を呼ぶ。履歴へ入れず、戦略へ通知しない |
+  | 応答 | 17〜31 | `OrderAck`（17）、`Fill`（18） | `ExecutionPort` の結果として受け付ける。履歴へ入れず、戦略へ通知する（`strategy_event_mask` で選択可） |
+
+  0 と 32 以上は、外部フィード、`ExecutionPort` の結果、スナップショットのいずれでも無効である。
 
 #### 標準ペイロード配置の共通原則
 
@@ -432,7 +441,7 @@ erDiagram
 | `fee`           |     32     | `i64`                             |  必須  |  不可  | 0            | `price_scale_exp` に基づく固定小数点手数料                                                       |
 | `ext_reserved`  |     40     | `u8[payload_record_size - 40]`    |  必須  |  不可  | 0 で埋める   | 末尾余白／利用側拡張領域（標準書き込みは 0）                                                     |
 
-- 未知の `event_type` は、読み込み時に拒否する。
+- 範囲外（0 と 32 以上）の `event_type` は、読み込み時に拒否する。2.4節の区分の範囲内で、表に名前のない値は拒否しない。
 
 ### 2.5 状態ハッシュと出力ハッシュ
 
@@ -492,7 +501,7 @@ erDiagram
 | 1.0              | 2.0              | スナップショット生成 | `CONFIG_SECTION` を 64B→72B へ拡張し `strategy_event_mask`/`strategy_batch_size` を追加 | 不可（旧形式を拒否）   | `format_major != 2` により `ERR_SNAPSHOT_INVALID` |
 
 - **旧バージョン互換**: `format_major` が違うファイルは、読み込みを拒否する。変換はしない。
-- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、それ自体は主版数引き上げの対象外とする（現行の既定ヘッダ版数 `v2.0` は `CONFIG_SECTION` 拡張に伴うもので、下表の移行規則に従う）。
+- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。ただし、2.4節で区分を定めた範囲（1〜31）の中で、表に名前のない値を使うことは、値の追加ではなく予約範囲の利用なので、主版数引き上げの対象外とする（`Rev.2.2` で、1〜5 と 16〜18 だけを許していた読み込み検査を、この範囲に合わせて直した。`v2.0` で保存したスナップショットは、そのまま読める）。0 と 32 以上の値を有効にする変更は、主版数を上げる。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、それ自体は主版数引き上げの対象外とする（現行の既定ヘッダ版数 `v2.0` は `CONFIG_SECTION` 拡張に伴うもので、下表の移行規則に従う）。
 - **副版数でできる変更**: 必須でない（`required` が0の）セクションの追加だけ。読み込み側は、未知のセクションを `length` で読み飛ばす。`section_count` は、含まれるセクションの数で、固定値ではない。
 - **予約領域**: 読み込み時に0以外なら、拒否する。予約領域を使う変更は、主版数を上げる。
 - **トレースログの互換**: `TRACE_HEADER` の `format_major` が違うファイルは、読み込みを拒否する。副版数でできる変更は、`TRACE_RECORD` の末尾にフィールドを足して `record_size` を大きくすることだけである。読み込み側は、`record_size` でレコードを区切り、既知のフィールドだけを読む。
@@ -520,7 +529,7 @@ erDiagram
 - セクションが、`section_id` の昇順で、各1回だけ並び、全セクションの（16 + `length`）の合計が、`body_length` と一致する。
 - 必須セクションがすべてある。
 - 予約領域がすべて0である。
-- `event_type` が、2.4節の既知の値である。
+- `event_type` が、2.4節の区分の範囲内（1〜31）である。表に名前のない値も有効とする。
 
 トレースログの読み込み側は、次を検査する。
 - `TRACE_HEADER` の `magic` と `format_major` が一致する。
@@ -563,3 +572,4 @@ erDiagram
 | Rev.1.1 | 2026-12-03 | xzyozi | 2.4節に `Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill` の標準ペイロード配置を追加し、`BookUpdate` 上限（既定 64B 時 3 段／最大 16 段）と不透明バイト列・末尾拡張互換方針を確定（Issue #42）。 |
 | Rev.2.0 | 2026-12-03 | xzyozi | `CONFIG_SECTION` を 64B → 72B へ拡張して `strategy_event_mask`（Issue #44）と `strategy_batch_size`（Issue #43）を追加し、`SNAPSHOT_FORMAT_MAJOR` を `2`（v2.0）へ引き上げた。 |
 | Rev.2.1 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.2節 ER図の `CONFIG_SECTION` へ `strategy_event_mask`・`strategy_batch_size` を追記し、4.1節の主版数互換表記を `v2.0` に合わせて明確化した。 |
+| Rev.2.2 | 2026-12-04 | xzyozi | 2.4節に `event_type` の3区分（観測 1〜15、アクションの到達 16、応答 17〜31）と、表に名前のない値の扱いを追加した。2.5節・4.3節の読み込み検査を範囲 1〜31 に改め、4.1節の主版数の規則に、予約範囲内の利用は対象外である旨を明記した。スナップショットの形式は `v2.0` のまま変わらない。 |
