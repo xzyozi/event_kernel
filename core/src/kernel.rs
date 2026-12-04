@@ -1196,7 +1196,7 @@ where
                     break;
                 }
                 let result_kind = result_header.event_type;
-                if result_kind != event_type::ORDER_ACK && result_kind != event_type::FILL {
+                if !event_type::is_response(result_kind) {
                     return Err((ERR_PORT_FAILURE, 0));
                 }
                 if result_header.timestamp_ns < now_ns {

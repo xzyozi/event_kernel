@@ -529,18 +529,12 @@ pub(crate) fn feed_token_at(sec: &[u8], target_idx: usize) -> Result<&[u8], i32>
     Err(ERR_SNAPSHOT_INVALID)
 }
 
+/// スナップショット内のイベントに許す種別（EK-DS-001 2.4節で予約した範囲）。
+/// 観測（1〜15）、アクションの到達（16）、応答（17〜31）で、名前の有無は問わない。
 const fn is_known_event_type(kind: u16) -> bool {
-    matches!(
-        kind,
-        event_type::TICK
-            | event_type::BAR
-            | event_type::BOOK_UPDATE
-            | event_type::INDICATOR
-            | event_type::TIMER
-            | event_type::ACTION_ARRIVAL
-            | event_type::ORDER_ACK
-            | event_type::FILL
-    )
+    event_type::is_observation(kind)
+        || kind == event_type::ACTION_ARRIVAL
+        || event_type::is_response(kind)
 }
 
 const fn round_up_8(v: usize) -> Option<usize> {

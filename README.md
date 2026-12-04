@@ -45,7 +45,7 @@ event-kernel-adapters = { path = "external/event_kernel/adapters" }
 - **`core/` (`ek_core`, `#![no_std]`)**: 既製のフィード・約定実装は持たず、入出力は trait（ポート）のみで受け取ります。最小の `no_std` / `#![forbid(unsafe_code)]` 境界を保つための方針です（詳細は [EK-DD-001](docs/design/EK-DD-001_カーネルコア詳細設計書.md) 2.7 節、2.8 節と `core/src/ports.rs`）。
 - **`adapters/` (`ek_adapters`, `std` / `#![forbid(unsafe_code)]`)**: 「呼び出しだけ」で利用できる既製実装を提供します。`Strategy` だけを自前で実装し、以下の既製型と組み合わせて `Kernel::create` / `create_multi` / `create_with_trace` / `create_multi_with_trace` へ渡せます。
   - **フィード（`EventFeedPort`）**: `VecFeedAdapter`（インメモリ、既定で `seekable: true`）、`CsvFeed`、`BinarySoaFeed`、`ParquetFeed`
-  - **約定（`ExecutionPort`）**: `SimExecutionAdapter`（決定論遅延・状態保存/復元対応）
+  - **約定（`ExecutionPort`）**: `SimExecutionAdapter`（決定論遅延・状態保存/復元対応）、`NullEnvironment`（何もしない。約定のような応答を使わない金融以外の用途向け）
   - **永続化（`SnapshotPort` / `TraceSink`）**: `MemorySnapshotStore`、`DiskSnapshotStore`（原子書き込み）、`DiskTraceSink`、`TraceLogReader`
   - **注意（`NFR-02`・依存関係）**: `SimExecutionAdapter` は汎用 `std` 実装であり `on_arrival` 内で `Vec` / `VecDeque` を確保するため、ホットパス動的確保ゼロ（`NFR-02`）が必須の用途では `core/` のポート trait を自前で実装してください。また現行の `adapters/Cargo.toml` は `parquet` を必須依存に含みます。
 
