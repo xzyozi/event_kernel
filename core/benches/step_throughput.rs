@@ -188,6 +188,8 @@ fn run_bench_streams(
         hash_interval,
         trace_enabled,
         max_total_bytes: 1 << 24,
+        strategy_event_mask: DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size: 1,
     };
 
     let mut rates = Vec::with_capacity(runs);

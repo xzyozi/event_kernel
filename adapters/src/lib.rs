@@ -10,7 +10,7 @@ pub mod execution;
 pub mod feed;
 pub mod persistence;
 
-pub use execution::SimExecutionAdapter;
+pub use execution::{SimExecutionAdapter, write_standard_fill_payload};
 pub use feed::{
     BinarySoaFeed, CsvFeed, EventInputRecord, ParquetFeed, VecFeedAdapter, write_parquet_events,
 };

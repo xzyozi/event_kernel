@@ -112,37 +112,6 @@ impl OwnedBuffer {
             Self::Empty => ptr::NonNull::<u8>::dangling().as_ptr().cast(),
         }
     }
-
-    fn write_le_bytes(&self, hasher: &mut Sha256) {
-        match self {
-            Self::I64(v) => {
-                for x in v {
-                    hasher.update(&x.to_le_bytes());
-                }
-            }
-            Self::U64(v) => {
-                for x in v {
-                    hasher.update(&x.to_le_bytes());
-                }
-            }
-            Self::U32(v) => {
-                for x in v {
-                    hasher.update(&x.to_le_bytes());
-                }
-            }
-            Self::U16(v) => {
-                for x in v {
-                    hasher.update(&x.to_le_bytes());
-                }
-            }
-            Self::I8(v) => {
-                for x in v {
-                    hasher.update(&x.to_le_bytes());
-                }
-            }
-            Self::Empty => {}
-        }
-    }
 }
 
 struct ArrayPrivate {
@@ -232,6 +201,41 @@ impl ArrowColumnData {
             Self::U16(v) => OwnedBuffer::U16(v),
             Self::I8(v) => OwnedBuffer::I8(v),
         }
+    }
+
+    fn write_le_bytes(&self, hasher: &mut Sha256) {
+        match self {
+            Self::I64(v) => hash_le_slice(v, hasher),
+            Self::U64(v) => hash_le_slice(v, hasher),
+            Self::U32(v) => hash_le_slice(v, hasher),
+            Self::U16(v) => hash_le_slice(v, hasher),
+            Self::I8(v) => hash_le_slice(v, hasher),
+        }
+    }
+}
+
+trait HashLeBytes {
+    fn update_hasher(self, hasher: &mut Sha256);
+}
+
+macro_rules! impl_hash_le_bytes {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            impl HashLeBytes for $t {
+                #[inline]
+                fn update_hasher(self, hasher: &mut Sha256) {
+                    hasher.update(&self.to_le_bytes());
+                }
+            }
+        )+
+    };
+}
+
+impl_hash_le_bytes!(i64, u64, u32, u16, i8);
+
+fn hash_le_slice<T: HashLeBytes + Copy>(slice: &[T], hasher: &mut Sha256) {
+    for &x in slice {
+        x.update_hasher(hasher);
     }
 }
 
@@ -569,8 +573,7 @@ pub fn compute_arrow_table_digest(
     for col in columns {
         hasher.update(&(col.name.len() as u32).to_le_bytes());
         hasher.update(col.name.as_bytes());
-        let owned = col.buffer.clone().into_owned();
-        owned.write_le_bytes(&mut hasher);
+        col.buffer.write_le_bytes(&mut hasher);
     }
     hasher.finalize()
 }

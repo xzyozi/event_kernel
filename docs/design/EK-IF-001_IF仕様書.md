@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.1"
+version: "1.4"
 created_at: "2026-11-26"
-updated_at: "2026-12-01"
+updated_at: "2026-12-03"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -173,6 +173,8 @@ flowchart LR
 | `trace_enabled`         | `uint8_t`  |    必須    |  不可  | `0`（false）または `1`（true）。その他は `ERR_INVALID_ARGUMENT` |
 | `reserved`              | `uint8_t[7]` |  必須    |  不可  | `0` 埋め必須                                               |
 | `max_total_bytes`       | `uint64_t` |    必須    |  不可  | 初期化時に確保する合計バイト数の上限（DD 2.3節）           |
+| `strategy_event_mask`   | `uint32_t` |    必須    |  不可  | 戦略通知購読ビットマスク（`1 << event_type`、既定 `EK_DEFAULT_STRATEGY_EVENT_MASK`） |
+| `strategy_batch_size`   | `uint32_t` |    必須    |  不可  | `1` 以上（`1` は単一イベント、`2` 以上は通常実行ハイブリッドバッチ） |
 
 **`EkEventHeader`（32バイト、8バイト境界）**
 
@@ -211,6 +213,7 @@ flowchart LR
   - `EkExecVTable`: `on_arrival`（引数に `EkPrng*` を含む）, `on_market_event`（引数に `EkPrng*` を含む）, `poll_result`（1件ずつバッファへ書き出し `bool` 出力を返す）, `capture_state`, `validate_state`, `restore_state`。
   - `EkSnapVTable`: `store(user_data, blob_ptr, blob_len, logical_time_ns, event_count)`（`capture` 時に呼ぶ。`load` は `core` から呼ばずホスト層が管理する）。
   - `EkTraceVTable`: `write_header`, `write`（`trace_enabled == 1` のとき必須。`0` のときは NULL 可）。
+  - `EkStrategyVTable`: `on_event`（単一イベント通知）および `on_events`（通常実行バッチ通知、`count` 件連続レコード。`NULL` 時は `on_event` へ順次フォールバック）。少なくとも一方を非 NULL とすること（C ABI バージョン `0.2`）。
 
 #### 4.1.3 エラー応答（C ABI）
 
@@ -236,19 +239,21 @@ flowchart LR
 | `ERR_SNAPSHOT_IO`          | -14   | `SnapshotPort::store` / `load` の保存・読込失敗 | 保存先・権限を確認（カーネル状態は不変）   |  条件付き  |
 | `ERR_PANIC`                | -99   | C 境界でのパニック捕捉（`Poisoned`）            | バグ報告、`restore` または `destroy`       |    不可    |
 
+- **`action_queue_capacity` の推奨サイジング（Issue #45 確定指針）**: アクションキューは `submit_action` が積む `ActionArrival` と `ExecutionPort` が返す結果（`OrderAck` / `Fill`）で共有し、結果用の自動予約枠は持たない。戦略側がキュー満杯（`ERR_QUEUE_FULL`）付近まで滞留させた状態で `poll_result` が結果を返すと `ERR_RESULT_OVERFLOW` で `Poisoned` になるため、初期化時は `最大同時滞留アクション数 + 1 回のステップで返り得る最大結果件数（分割約定・全建玉決済バースト等）` 以上を指定すること（Python `KernelConfig` でも同様）。
+
 ---
 
 ### 4.2 契約（IF-ID: IF-002 `bindings/python` Python 拡張 API）
 
 - **概要**: PyO3 と `maturin` により Python へ提供する拡張モジュール（仮称 `event_kernel._core` / 公開パッケージ `event_kernel`）。`core` の安全な Rust API を直接呼び出し、Python 戦略コールバック・NumPy バッファ・Arrow PyCapsule・Python 例外変換を担う（EK-BD-001 C-013）。
-- **呼び出し方式**: Python メソッド呼び出し。コールバックの通過回数を抑えるため、同一時刻または一定件数のイベントを連続メモリビューにまとめたバッチコールバック（`on_events(ctx, batch)`）を標準候補とし、単一イベント形式（`core` の `Strategy::on_event` に対応）も互換 API として維持する（ADR-003 5.1-2）。現行 `core`（`v0.0.1`）は 1 イベント単位の `Strategy::on_event` のみを提供しているため、V-01 スパイクでの比較結果を踏まえて `core` へのバッチ配送補助追加要否とバッチ化仕様を確定する。
+- **呼び出し方式**: Python メソッド呼び出し。`KernelConfig.strategy_batch_size == 1`（既定）時は単一イベントの `on_event(ctx, event)` を呼び、`strategy_batch_size >= 2` かつ戦略が `on_events(ctx, batch)` を実装している場合は `Kernel.run` で通常実行ハイブリッドバッチ（`ActionArrival`・非購読ギャップ・`SnapshotTrigger`・`EndOfStream`・`hash_interval`・`max_events` で確定フラッシュ、Issue #43）を呼び出す（`on_events` 未実装時は `on_event` へフォールバック）。さらに `KernelConfig.strategy_event_mask` により通知を受け取る `event_type` を絞り込める（Issue #44）。`Kernel.benchmark_batch_callbacks` は V-01 比較測定用として互換維持する。
 - **冪等性**: `close()`（複数回呼び出し安全）および `state_digest()` は冪等。
 
 #### 4.2.1 Python 公開クラス・メソッド契約
 
 | クラス / 関数        | メンバー / 引数                                                      | 戻り値型         | 必須性・制約・振る舞い                                                       |
 | :------------------- | :------------------------------------------------------------------- | :--------------- | :--------------------------------------------------------------------------- |
-| `KernelConfig`       | `history_ring_len`, `arena_size`, `strategy_arena_offset`, `strategy_arena_size`, `action_queue_capacity`, `payload_record_size=64`, `price_scale_exp`, `qty_scale_exp`, `prng_seed`, `exec_state_max_bytes`, `feed_token_max_bytes=4096`, `hash_interval=0`, `trace_enabled=False`, `max_total_bytes` | `KernelConfig` | 不変データオブジェクト。制約違反時は `ValueError`                            |
+| `KernelConfig`       | `history_ring_len`, `arena_size`, `strategy_arena_offset`, `strategy_arena_size`, `action_queue_capacity`, `payload_record_size=64`, `price_scale_exp`, `qty_scale_exp`, `prng_seed`, `exec_state_max_bytes`, `feed_token_max_bytes=4096`, `hash_interval=0`, `trace_enabled=False`, `max_total_bytes=268_435_456`, `strategy_event_mask=DEFAULT_STRATEGY_EVENT_MASK`, `strategy_batch_size=1` | `KernelConfig` | 不変データオブジェクト。制約違反時は `ValueError`（補助 `EventType` / `event_type_bit` を公開） |
 | `Kernel(config, feeds, execution, strategy, trace_sink=None)` | `trace_sink` は `trace_enabled=True` のとき必須、`False` のとき省略可 | `Kernel` | 初期化時に全メモリを確保し `Ready` 状態で生成。容量超過は `KernelCapacityError` |
 | `Kernel.init_strategy_arena(offset, data)` | `offset: int`（8の倍数）, `data: bytes | bytearray | memoryview` | `None` | `Ready` かつ `processed_event_count == 0` のときのみ書込可。違反時は `ValueError` |
 | `Kernel.read_strategy_arena(offset=0, length=None)` | `offset: int`, `length: int | None`（省略時は残り全体） | `bytes` | コピーを返す読み取り専用操作（状態不変） |
@@ -323,6 +328,8 @@ sequenceDiagram
 - **呼び出し条件**: ハンドルが `Ready` または `Finished` のときに呼び出せる。`Running` 中は `ReentrantError` で拒否する。
 
 #### 4.3.1 約定履歴（`fills`）Arrow スキーマ
+
+`bindings/python` の `ResultTables::record_fill` は、[EK-DS-001 2.4節](./EK-DS-001_データ構造仕様書.md) の `Fill`（`event_type = 18`）標準ペイロード配置（`action_id`: `0..8`, `instrument_id`: `8..12`, `side`: `12`, `fill_price`: `16..24`, `fill_qty`: `24..32`, `fee`: `32..40`）に従って以下の列を構築する。
 
 | 列名           | Arrow 型  | 必須性 | NULL可 | 意味・制約                                       |
 | :------------- | :-------- | :----: | :----: | :----------------------------------------------- |
@@ -429,3 +436,6 @@ sequenceDiagram
 | Rev.0.3 | 2026-11-27 | xzyozi | 実装済み `core/` と整合させ、`capture(SnapshotPort)` 引数・`EkAction.payload_len <= payload_record_size - 8`・`ERR_SNAPSHOT_IO (-14)`（C ABI）・`EkFeedVTable`/`EkExecVTable`/`EkSnapVTable`/`EkTraceVTable`・`EkPrng`・Python `KernelConfig.max_total_bytes`/`init_strategy_arena`/`read_strategy_arena`/`trace_sink`・V-01/IF-003 責務境界を反映した。 |
 | Rev.1.0 | 2026-11-28 | xzyozi | ADR-003 の Accepted 確定、IF-001〜IF-003 の実装・検証済み反映、`DiskSnapshotPort` / `DiskTraceSink` Python 公開 API 追記、および `version: "1.0"`・`status: "approved"` を確定した。 |
 | Rev.1.1 | 2026-12-01 | xzyozi | Python 境界（#34/#36/#37/#38）に合わせて `equity_curve` の集計元と失敗時非追加、`ERR_STRATEGY_FAILURE` の非整数/`bool` 拒否、`memoryview` 保持時の非 `Poisoned` 維持、Python ポート例外の `__cause__` 連鎖を追記した。 |
+| Rev.1.2 | 2026-12-03 | xzyozi | 4.3.1節に `EK-DS-001` 2.4節 `Fill` 標準ペイロード配置との対応を追記した（Issue #42）。 |
+| Rev.1.3 | 2026-12-03 | xzyozi | 4.1節（4.2節参照）に `action_queue_capacity` の推奨サイジング算出目安と `ERR_RESULT_OVERFLOW` 確定指針を追記した（Issue #45 案B）。 |
+| Rev.1.4 | 2026-12-03 | xzyozi | C ABI (`0.2`: `EkKernelConfig`/`EkStrategyVTable::on_events`) および Python API（`KernelConfig.strategy_event_mask`/`strategy_batch_size`、`EventType`/`event_type_bit`、通常実行ハイブリッドバッチ `on_events`）を反映した（Issue #43/#44）。 |

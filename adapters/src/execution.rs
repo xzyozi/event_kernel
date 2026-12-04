@@ -41,22 +41,50 @@ impl SimExecutionAdapter {
     }
 }
 
+/// `EK-DS-001` 2.4節の標準 `Fill`（`event_type = 18`）レイアウトを `out` へ書き込む。
+pub fn write_standard_fill_payload(
+    out: &mut [u8],
+    action_id: u64,
+    instrument_id: u32,
+    side: i8,
+    fill_price: i64,
+    fill_qty: i64,
+    fee: i64,
+) {
+    out.fill(0);
+    if let Some(slot) = out.get_mut(0..8) {
+        slot.copy_from_slice(&action_id.to_le_bytes());
+    }
+    if let Some(slot) = out.get_mut(8..12) {
+        slot.copy_from_slice(&instrument_id.to_le_bytes());
+    }
+    if let Some(slot) = out.get_mut(12) {
+        *slot = side as u8;
+    }
+    if let Some(slot) = out.get_mut(16..24) {
+        slot.copy_from_slice(&fill_price.to_le_bytes());
+    }
+    if let Some(slot) = out.get_mut(24..32) {
+        slot.copy_from_slice(&fill_qty.to_le_bytes());
+    }
+    if let Some(slot) = out.get_mut(32..40) {
+        slot.copy_from_slice(&fee.to_le_bytes());
+    }
+}
+
 impl ExecutionPort for SimExecutionAdapter {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
-        let rnd = rng.next_u64();
+        let _rnd = rng.next_u64();
         let mut payload = vec![0u8; event.payload.len()];
-        if payload.len() >= 8 {
-            payload[..8].copy_from_slice(&rnd.to_le_bytes());
-        }
-        if payload.len() >= 16 {
-            payload[8..16].copy_from_slice(&event.header.sequence_id.to_le_bytes());
-        }
-        if payload.len() >= 24 {
-            payload[16..24].copy_from_slice(&self.default_price.to_le_bytes());
-        }
-        if payload.len() >= 32 {
-            payload[24..32].copy_from_slice(&self.default_qty.to_le_bytes());
-        }
+        write_standard_fill_payload(
+            &mut payload,
+            event.header.sequence_id,
+            0,
+            1,
+            self.default_price,
+            self.default_qty,
+            0,
+        );
         let mut hdr = event.header;
         hdr.timestamp_ns = event.header.timestamp_ns.saturating_add(self.delay_ns);
         hdr.event_type = event_type::FILL;

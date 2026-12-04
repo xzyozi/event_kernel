@@ -58,6 +58,25 @@ pub mod event_type {
     }
 }
 
+/// 戦略通知購読の既定ビットマスク（標準の全種別を有効化）。
+/// `ActionArrival`（16）は仕様上通知対象外のため、ビット設定に関わらず除外される。
+pub const DEFAULT_STRATEGY_EVENT_MASK: u32 = u32::MAX;
+
+/// `event_type` に対応する購読ビット（`event_type < 32` のとき `1 << event_type`）。
+#[inline]
+pub const fn event_type_bit(ev_type: u16) -> u32 {
+    if ev_type < 32 { 1u32 << ev_type } else { 0 }
+}
+
+/// 指定した `strategy_event_mask` の下で戦略コールバックに通知するイベントか判定する（#44）。
+#[inline]
+pub const fn should_notify_strategy(mask: u32, ev_type: u16) -> bool {
+    let eligible = event_type::is_market(ev_type)
+        || ev_type == event_type::ORDER_ACK
+        || ev_type == event_type::FILL;
+    eligible && ((mask & event_type_bit(ev_type)) != 0)
+}
+
 /// `flags` のビット（EK-DS-001 2.2節）。
 pub mod flags {
     /// bit0 `SnapshotTrigger`。

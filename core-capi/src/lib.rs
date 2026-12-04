@@ -11,15 +11,17 @@ use core::slice;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ek_core::{
-    Action, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition, HandleState,
-    HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit, SnapshotPort, StepResult,
-    Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
+    Action, DEFAULT_STRATEGY_EVENT_MASK, EventFeedPort, EventHeader, EventRecord, ExecutionPort,
+    FeedPosition, HandleState, HistoryView, Kernel, KernelConfig, PortError, Prng, RunLimit,
+    SnapshotPort, StepResult, Strategy, StrategyStatus, TraceHeader, TraceRecord, TraceSink,
 };
 
 /// C ABI メジャーバージョン。
 pub const EK_CAPI_ABI_MAJOR: u32 = 0;
-/// C ABI マイナーバージョン。
-pub const EK_CAPI_ABI_MINOR: u32 = 1;
+/// C ABI マイナーバージョン（#43/#44 `EkKernelConfig` / `EkStrategyVTable` 拡張）。
+pub const EK_CAPI_ABI_MINOR: u32 = 2;
+/// 既定の戦略イベント購読ビットマスク（標準種別すべて有効）。
+pub const EK_DEFAULT_STRATEGY_EVENT_MASK: u32 = DEFAULT_STRATEGY_EVENT_MASK;
 
 /// 正常終了。
 pub const EK_OK: i32 = 0;
@@ -119,6 +121,10 @@ pub struct EkKernelConfig {
     pub reserved: [u8; 7],
     /// `create` が確保する合計バイト数の上限。
     pub max_total_bytes: u64,
+    /// 戦略へ通知する `event_type` の購読ビットマスク（#44、`1 << event_type`）。
+    pub strategy_event_mask: u32,
+    /// 通常実行で戦略 `on_events` へまとめて渡す最大バッチ件数（1以上、#43）。
+    pub strategy_batch_size: u32,
 }
 
 /// C ABI 用イベントヘッダ（32バイト、8バイト境界）。
@@ -404,7 +410,7 @@ pub struct EkTraceVTable {
 pub struct EkStrategyVTable {
     /// コールバック側ユーザーデータ。
     pub user_data: *mut c_void,
-    /// イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
+    /// 単一イベント配送コールバック。0は正常、1以上は戦略異常（ERR_STRATEGY_FAILURE の detail に格納され Poisoned に遷移する）。
     pub on_event: Option<
         unsafe extern "C-unwind" fn(
             user_data: *mut c_void,
@@ -412,6 +418,17 @@ pub struct EkStrategyVTable {
             header: *const EkEventHeader,
             payload: *const u8,
             payload_len: usize,
+        ) -> u32,
+    >,
+    /// バッチ配送コールバック（`strategy_batch_size >= 2` の `ek_kernel_run` 経路、未指定時は `on_event` へ順次フォールバック）。
+    pub on_events: Option<
+        unsafe extern "C-unwind" fn(
+            user_data: *mut c_void,
+            ctx: *const EkStrategyCtx,
+            headers: *const EkEventHeader,
+            payloads: *const u8,
+            payload_stride: usize,
+            count: usize,
         ) -> u32,
     >,
 }
@@ -684,6 +701,7 @@ impl TraceSink for CTraceSink {
 struct CStrategy {
     vtable: EkStrategyVTable,
     history_scratch: Vec<EkEventHeader>,
+    batch_headers_scratch: Vec<EkEventHeader>,
 }
 
 /// # Safety
@@ -700,64 +718,134 @@ unsafe fn erase_submit_lifetime(
     }
 }
 
+fn invoke_c_strategy<R>(
+    history_scratch: &mut Vec<EkEventHeader>,
+    context: &mut ek_core::Context<'_>,
+    invoke: impl FnOnce(&EkStrategyCtx) -> R,
+) -> R {
+    let now_ns = context.now_ns();
+    let history_len = fill_history_scratch(history_scratch, context.history());
+    let history_headers = if history_len == 0 {
+        core::ptr::null()
+    } else {
+        history_scratch.as_ptr()
+    };
+    let arena_len = context.strategy_arena().len() as u64;
+    let arena_ptr = if arena_len == 0 {
+        core::ptr::null_mut()
+    } else {
+        context.strategy_arena().as_mut_ptr()
+    };
+    let mut prng_copy = context.rng().clone();
+    let mut c_prng = EkPrng {
+        ptr: &mut prng_copy,
+    };
+    let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
+    // 安全注記: `action_ctx` と `c_prng` はコールバック終了時に直ちに無効となり外へ持ち出せない。
+    let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
+    let mut action_ctx = EkActionContext {
+        submit_fn: submit_ptr,
+    };
+    let ctx = EkStrategyCtx {
+        now_ns,
+        history_headers,
+        history_len,
+        strategy_arena_ptr: arena_ptr,
+        strategy_arena_len: arena_len,
+        prng: &mut c_prng,
+        action_ctx: &mut action_ctx,
+    };
+    let out = invoke(&ctx);
+    *context.rng() = prng_copy;
+    out
+}
+
 impl Strategy for CStrategy {
     fn on_event(
         &mut self,
         context: &mut ek_core::Context<'_>,
         event: EventRecord<'_>,
     ) -> StrategyStatus {
-        let Some(f) = self.vtable.on_event else {
-            return 1;
+        let header = EkEventHeader::from(event.header);
+        if let Some(f) = self.vtable.on_event {
+            let user_data = self.vtable.user_data;
+            return invoke_c_strategy(&mut self.history_scratch, context, |ctx| unsafe {
+                f(
+                    user_data,
+                    ctx,
+                    &header,
+                    event.payload.as_ptr(),
+                    event.payload.len(),
+                )
+            });
+        }
+        if let Some(batch_fn) = self.vtable.on_events {
+            let user_data = self.vtable.user_data;
+            return invoke_c_strategy(&mut self.history_scratch, context, |ctx| unsafe {
+                batch_fn(
+                    user_data,
+                    ctx,
+                    &header,
+                    event.payload.as_ptr(),
+                    event.payload.len(),
+                    1,
+                )
+            });
+        }
+        1
+    }
+
+    fn on_events(
+        &mut self,
+        context: &mut ek_core::Context<'_>,
+        headers: &[EventHeader],
+        payloads: &[u8],
+        payload_stride: usize,
+    ) -> StrategyStatus {
+        let Some(batch_fn) = self.vtable.on_events else {
+            for (i, &hdr) in headers.iter().enumerate() {
+                let start = i.saturating_mul(payload_stride);
+                let end = start.saturating_add(payload_stride);
+                let pl = payloads.get(start..end).unwrap_or(&[]);
+                let rc = self.on_event(
+                    context,
+                    EventRecord {
+                        header: hdr,
+                        payload: pl,
+                    },
+                );
+                if rc != 0 {
+                    return rc;
+                }
+            }
+            return 0;
         };
-        let now_ns = context.now_ns();
-        let history_len = fill_history_scratch(&mut self.history_scratch, context.history());
-        let history_headers = if history_len == 0 {
+        self.batch_headers_scratch.clear();
+        for &hdr in headers {
+            self.batch_headers_scratch.push(EkEventHeader::from(hdr));
+        }
+        let headers_ptr = if self.batch_headers_scratch.is_empty() {
             core::ptr::null()
         } else {
-            self.history_scratch.as_ptr()
+            self.batch_headers_scratch.as_ptr()
         };
-
-        let header = EkEventHeader::from(event.header);
-        let arena_len = context.strategy_arena().len() as u64;
-        let arena_ptr = if arena_len == 0 {
-            core::ptr::null_mut()
+        let payloads_ptr = if payloads.is_empty() {
+            core::ptr::null()
         } else {
-            context.strategy_arena().as_mut_ptr()
+            payloads.as_ptr()
         };
-
-        // 戦略は `Context` の PRNG と submit_action を共有しないため、
-        // コールバック中は action 提出と PRNG をそれぞれポインタ経由で委譲する。
-        let mut prng_copy = context.rng().clone();
-        let mut c_prng = EkPrng {
-            ptr: &mut prng_copy,
-        };
-        let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
-        // 安全注記: `action_ctx` と `c_prng` はコールバック終了時に直ちに無効となり外へ持ち出せない。
-        let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
-        let mut action_ctx = EkActionContext {
-            submit_fn: submit_ptr,
-        };
-
-        let ctx = EkStrategyCtx {
-            now_ns,
-            history_headers,
-            history_len,
-            strategy_arena_ptr: arena_ptr,
-            strategy_arena_len: arena_len,
-            prng: &mut c_prng,
-            action_ctx: &mut action_ctx,
-        };
-        let status = unsafe {
-            f(
-                self.vtable.user_data,
-                &ctx,
-                &header,
-                event.payload.as_ptr(),
-                event.payload.len(),
+        let user_data = self.vtable.user_data;
+        let count = self.batch_headers_scratch.len();
+        invoke_c_strategy(&mut self.history_scratch, context, |ctx| unsafe {
+            batch_fn(
+                user_data,
+                ctx,
+                headers_ptr,
+                payloads_ptr,
+                payload_stride,
+                count,
             )
-        };
-        *context.rng() = prng_copy;
-        status
+        })
     }
 }
 
@@ -770,6 +858,7 @@ fn validate_config(cfg: &EkKernelConfig) -> Result<KernelConfig, i32> {
     if cfg.struct_size as usize != size_of::<EkKernelConfig>()
         || cfg.reserved != [0u8; 7]
         || cfg.trace_enabled > 1
+        || cfg.strategy_batch_size == 0
     {
         return Err(EK_ERR_INVALID_ARGUMENT);
     }
@@ -788,6 +877,8 @@ fn validate_config(cfg: &EkKernelConfig) -> Result<KernelConfig, i32> {
         hash_interval: cfg.hash_interval,
         trace_enabled: cfg.trace_enabled == 1,
         max_total_bytes: cfg.max_total_bytes,
+        strategy_event_mask: cfg.strategy_event_mask,
+        strategy_batch_size: cfg.strategy_batch_size,
     })
 }
 
@@ -904,7 +995,7 @@ pub unsafe extern "C" fn ek_kernel_create(
             return EK_ERR_INVALID_ARGUMENT;
         }
         let strat_v = unsafe { *strategy_vtable };
-        if strat_v.on_event.is_none() {
+        if strat_v.on_event.is_none() && strat_v.on_events.is_none() {
             return EK_ERR_INVALID_ARGUMENT;
         }
         let trace_sink = if trace_vtable.is_null() {
@@ -922,9 +1013,11 @@ pub unsafe extern "C" fn ek_kernel_create(
             vtable: exec_v,
             history_scratch: Vec::with_capacity(hist_cap),
         };
+        let batch_cap = usize::try_from(core_cfg.strategy_batch_size).unwrap_or(1);
         let strategy = CStrategy {
             vtable: strat_v,
             history_scratch: Vec::with_capacity(hist_cap),
+            batch_headers_scratch: Vec::with_capacity(batch_cap),
         };
 
         match Kernel::create_multi_with_trace(core_cfg, feed_ports, exec_port, strategy, trace_sink)

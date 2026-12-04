@@ -331,3 +331,48 @@ fn ac05_no_heap_allocation_during_capture_and_restore() {
     assert_eq!(alloc_count(), 0, "capture/restore 時の確保回数");
     assert_eq!(dealloc_count(), 0, "capture/restore 時の解放回数");
 }
+
+#[test]
+fn ac05_no_heap_allocation_in_batch_mode_with_mask_and_trace() {
+    let f0 = VecFeed::new(
+        (0..200)
+            .map(|i| EventHeader {
+                timestamp_ns: i * 2,
+                sequence_id: i as u64,
+                stream_id: 0,
+                event_type: if i % 5 == 0 {
+                    event_type::TICK
+                } else {
+                    event_type::BAR
+                },
+                flags: 0,
+                payload_idx: 0,
+            })
+            .collect(),
+    );
+    let mut cfg = config();
+    cfg.trace_enabled = true;
+    cfg.hash_interval = 16;
+    cfg.strategy_event_mask = event_type_bit(event_type::BAR) | event_type_bit(event_type::FILL);
+    cfg.strategy_batch_size = 4;
+
+    let kernel = Kernel::create_with_trace(
+        cfg,
+        f0,
+        FillNextExec::new(),
+        Busy { events: 0 },
+        FixedTraceSink::with_capacity(512),
+    )
+    .unwrap();
+
+    reset_counts();
+    COUNTING.with(|c| c.set(true));
+    let res = kernel.run(RunLimit::default());
+    let digest = kernel.state_digest().unwrap();
+    COUNTING.with(|c| c.set(false));
+
+    assert_eq!(res.status, STEP_FINISHED);
+    assert_ne!(digest, [0u8; 32]);
+    assert_eq!(alloc_count(), 0, "バッチ実行+マスク+トレース時の確保回数");
+    assert_eq!(dealloc_count(), 0, "バッチ実行+マスク+トレース時の解放回数");
+}

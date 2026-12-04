@@ -16,14 +16,14 @@ use std::rc::Rc;
 use arrow::{ArrowColumn, ArrowColumnData, PyArrowResultStream};
 use ek_adapters::{DiskSnapshotStore, DiskTraceSink};
 use ek_core::{
-    ACTION_PAYLOAD_OFFSET, Action, Context, ERR_CAPACITY_EXCEEDED, ERR_CAUSALITY_VIOLATION,
-    ERR_INVALID_ARGUMENT, ERR_PANIC, ERR_POISONED, ERR_PORT_FAILURE, ERR_QUEUE_FULL, ERR_REENTRANT,
-    ERR_RESULT_OVERFLOW, ERR_SEQUENCE_VIOLATION, ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO,
-    ERR_SNAPSHOT_MISMATCH, ERR_SNAPSHOT_UNSUPPORTED, ERR_STRATEGY_FAILURE, EventFeedPort,
-    EventHeader, EventRecord, ExecutionPort, FeedPosition, HandleState, HistoryView, Kernel,
-    KernelConfig, OK, PortError, Prng, RUN_LIMIT_REACHED, RUN_SNAPSHOT_REQUESTED, RunLimit,
-    STEP_FINISHED, SnapshotPort, StepResult, Strategy, StrategyStatus, TraceHeader, TraceRecord,
-    TraceSink, ViewLease, ViewToken, event_type,
+    ACTION_PAYLOAD_OFFSET, Action, Context, DEFAULT_STRATEGY_EVENT_MASK, ERR_CAPACITY_EXCEEDED,
+    ERR_CAUSALITY_VIOLATION, ERR_INVALID_ARGUMENT, ERR_PANIC, ERR_POISONED, ERR_PORT_FAILURE,
+    ERR_QUEUE_FULL, ERR_REENTRANT, ERR_RESULT_OVERFLOW, ERR_SEQUENCE_VIOLATION,
+    ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO, ERR_SNAPSHOT_MISMATCH, ERR_SNAPSHOT_UNSUPPORTED,
+    ERR_STRATEGY_FAILURE, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition,
+    HandleState, HistoryView, Kernel, KernelConfig, OK, PortError, Prng, RUN_LIMIT_REACHED,
+    RUN_SNAPSHOT_REQUESTED, STEP_FINISHED, SnapshotPort, StepResult, Strategy, StrategyStatus,
+    TraceHeader, TraceRecord, TraceSink, ViewLease, ViewToken, event_type,
 };
 use pyo3::exceptions::{PyException, PyIndexError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::ffi;
@@ -179,6 +179,8 @@ impl PyKernelConfig {
         hash_interval=0,
         trace_enabled=false,
         max_total_bytes=268_435_456,
+        strategy_event_mask=DEFAULT_STRATEGY_EVENT_MASK,
+        strategy_batch_size=1,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -196,6 +198,8 @@ impl PyKernelConfig {
         hash_interval: u64,
         trace_enabled: bool,
         max_total_bytes: u64,
+        strategy_event_mask: u32,
+        strategy_batch_size: u32,
     ) -> PyResult<Self> {
         if history_ring_len == 0
             || !arena_size.is_multiple_of(8)
@@ -208,6 +212,7 @@ impl PyKernelConfig {
             || qty_scale_exp > 0
             || !exec_state_max_bytes.is_multiple_of(8)
             || feed_token_max_bytes == 0
+            || strategy_batch_size == 0
         {
             return Err(PyValueError::new_err(
                 "Invalid KernelConfig field constraint",
@@ -237,6 +242,8 @@ impl PyKernelConfig {
                 hash_interval,
                 trace_enabled,
                 max_total_bytes,
+                strategy_event_mask,
+                strategy_batch_size,
             },
         })
     }
@@ -309,6 +316,16 @@ impl PyKernelConfig {
     #[getter]
     fn max_total_bytes(&self) -> u64 {
         self.inner.max_total_bytes
+    }
+
+    #[getter]
+    fn strategy_event_mask(&self) -> u32 {
+        self.inner.strategy_event_mask
+    }
+
+    #[getter]
+    fn strategy_batch_size(&self) -> u32 {
+        self.inner.strategy_batch_size
     }
 }
 
@@ -1013,17 +1030,17 @@ impl ExecutionPort for PyExecPortAdapter {
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
             PyExecKind::Native(sim) => {
-                let rnd = rng.next_u64();
+                let _rnd = rng.next_u64();
                 let mut payload = vec![0u8; event.payload.len()];
-                if payload.len() >= 8 {
-                    payload[..8].copy_from_slice(&rnd.to_le_bytes());
-                }
-                if payload.len() >= 24 {
-                    payload[16..24].copy_from_slice(&1000i64.to_le_bytes());
-                }
-                if payload.len() >= 32 {
-                    payload[24..32].copy_from_slice(&1i64.to_le_bytes());
-                }
+                ek_adapters::write_standard_fill_payload(
+                    &mut payload,
+                    event.header.sequence_id,
+                    0,
+                    1,
+                    1000,
+                    1,
+                    0,
+                );
                 let mut hdr = event.header;
                 hdr.timestamp_ns = event.header.timestamp_ns.saturating_add(sim.delay_ns);
                 hdr.event_type = event_type::FILL;
@@ -1489,15 +1506,14 @@ impl PyStrategyAdapter {
         t.eq_total.push(cash.saturating_add(pos_val));
     }
 
-    fn build_callback_args(
+    fn build_strategy_context(
         &self,
         py: Python<'_>,
         context: &mut Context<'_>,
-        event: EventRecord<'_>,
         prng_copy: &mut Prng,
         submit_ptr: *mut (dyn FnMut(&Action<'_>) -> i32 + 'static),
         token: &ViewToken,
-    ) -> PyResult<(Py<PyStrategyContext>, Py<PyEventRecordView>)> {
+    ) -> PyResult<Py<PyStrategyContext>> {
         let mut hist_records = Vec::with_capacity(context.history().len());
         for i in 0..context.history().len() {
             if let Some(rec) = context.history().get(i) {
@@ -1518,15 +1534,7 @@ impl PyStrategyAdapter {
                 token: token.clone(),
             },
         )?;
-        let py_event = Py::new(
-            py,
-            PyEventRecordView {
-                header: event.header,
-                payload: event.payload.to_vec(),
-                token: token.clone(),
-            },
-        )?;
-        let py_ctx = Py::new(
+        Py::new(
             py,
             PyStrategyContext {
                 now_ns: context.now_ns(),
@@ -1536,13 +1544,18 @@ impl PyStrategyAdapter {
                 submit_fn: submit_ptr,
                 token: token.clone(),
             },
-        )?;
-        Ok((py_ctx, py_event))
+        )
     }
-}
 
-impl Strategy for PyStrategyAdapter {
-    fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
+    fn execute_py_callback<F>(&mut self, context: &mut Context<'_>, invoke: F) -> StrategyStatus
+    where
+        F: FnOnce(
+            Python<'_>,
+            &Py<PyAny>,
+            Py<PyStrategyContext>,
+            &ViewToken,
+        ) -> PyResult<(Py<PyAny>, bool)>,
+    {
         let mut status: StrategyStatus = 0;
         let panic_res = catch_unwind(AssertUnwindSafe(|| {
             Python::attach(|py| {
@@ -1554,15 +1567,14 @@ impl Strategy for PyStrategyAdapter {
                 let prng_ptr: *mut Prng = &mut prng_copy;
                 let mut submit_closure = |action: &Action<'_>| context.submit_action(action);
                 let submit_ptr = unsafe { erase_submit_lifetime(&mut submit_closure) };
-                let (py_ctx, py_event) = match self.build_callback_args(
+                let py_ctx = match self.build_strategy_context(
                     py,
                     context,
-                    event,
                     &mut prng_copy,
                     submit_ptr,
                     &token,
                 ) {
-                    Ok(args) => args,
+                    Ok(c) => c,
                     Err(e) => {
                         drop(guard);
                         *self.last_py_err.borrow_mut() = Some(e);
@@ -1571,14 +1583,18 @@ impl Strategy for PyStrategyAdapter {
                     }
                 };
 
-                let call_res = self.obj.call_method1(py, "on_event", (py_ctx, py_event));
+                let call_res = invoke(py, &self.obj, py_ctx, &token);
                 // ViewGuard を明示的に drop し、残存エクスポートを確認する。
                 drop(guard);
                 let _ = prng_ptr;
-                if self.arena_box.active_exports.get() > 0 {
+                let arena_leaked = self.arena_box.active_exports.get() > 0;
+                let extra_leaked = matches!(call_res, Ok((_, true)));
+                if arena_leaked || extra_leaked {
                     // #37: 仕様上「状態変化なし（Poisoned にしない）」のため status=0 を返し、
                     // リーク中のバッファを切り離した上で Python 境界で RuntimeError を送出する。
-                    self.isolate_leaked_arena();
+                    if arena_leaked {
+                        self.isolate_leaked_arena();
+                    }
                     self.leaked_buffer.set(true);
                     return;
                 }
@@ -1587,7 +1603,7 @@ impl Strategy for PyStrategyAdapter {
                 self.sync_arena_to_core(context.strategy_arena());
 
                 match call_res {
-                    Ok(ret) => match extract_strategy_status(py, ret) {
+                    Ok((ret, _)) => match extract_strategy_status(py, ret) {
                         Ok(code) => status = code,
                         Err(e) => {
                             *self.last_py_err.borrow_mut() = Some(e);
@@ -1616,6 +1632,84 @@ impl Strategy for PyStrategyAdapter {
             std::panic::resume_unwind(payload);
         }
         status
+    }
+}
+
+impl Strategy for PyStrategyAdapter {
+    fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
+        let header = event.header;
+        let payload_vec = event.payload.to_vec();
+        self.execute_py_callback(context, move |py, obj, py_ctx, token| {
+            let py_event = Py::new(
+                py,
+                PyEventRecordView {
+                    header,
+                    payload: payload_vec,
+                    token: token.clone(),
+                },
+            )?;
+            let ret = obj.call_method1(py, "on_event", (py_ctx, py_event))?;
+            Ok((ret, false))
+        })
+    }
+
+    fn on_events(
+        &mut self,
+        context: &mut Context<'_>,
+        headers: &[EventHeader],
+        payloads: &[u8],
+        payload_stride: usize,
+    ) -> StrategyStatus {
+        let has_on_events =
+            Python::attach(|py| self.obj.bind(py).hasattr("on_events").unwrap_or(false));
+        if !has_on_events {
+            for (i, &hdr) in headers.iter().enumerate() {
+                let start = i.saturating_mul(payload_stride);
+                let end = start.saturating_add(payload_stride);
+                let payload = payloads.get(start..end).unwrap_or(&[]);
+                let status = self.on_event(
+                    context,
+                    EventRecord {
+                        header: hdr,
+                        payload,
+                    },
+                );
+                if status != 0 {
+                    return status;
+                }
+            }
+            return 0;
+        }
+        let headers_vec = headers.to_vec();
+        let payloads_vec = payloads.to_vec();
+        let timestamps_buf: Vec<i64> = headers.iter().map(|h| h.timestamp_ns).collect();
+        self.execute_py_callback(context, move |py, obj, py_ctx, token| {
+            let py_batch = Py::new(
+                py,
+                PyEventBatchView {
+                    headers: headers_vec,
+                    payloads: payloads_vec,
+                    payload_stride,
+                    timestamps_buf,
+                    active_exports: Cell::new(0),
+                    token: token.clone(),
+                },
+            )?;
+            let batch_ref = py_batch.clone_ref(py);
+            let call_res = obj.call_method1(py, "on_events", (py_ctx, py_batch));
+            let leaked = batch_ref.borrow(py).active_exports.get() > 0;
+            match call_res {
+                Ok(ret) => Ok((ret, leaked)),
+                Err(e) => {
+                    if leaked {
+                        // リーク検証を優先するためダミー戻り値＋leaked=true で中断
+                        Ok((py.None(), true))
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        })
     }
 }
 
@@ -1778,9 +1872,16 @@ impl PyKernel {
         }
         let _ = self.last_py_err.borrow_mut().take();
         self.leaked_buffer.set(false);
-        let mut steps = 0u64;
+        let mut total_processed = 0u64;
         loop {
-            let outcome = catch_unwind(AssertUnwindSafe(|| k.run(RunLimit { max_events: 1 })));
+            let limit_arg = match max_events {
+                Some(limit) => limit.saturating_sub(total_processed),
+                None => 0,
+            };
+            let before = k
+                .processed_event_count()
+                .map_err(|rc| map_error_code(py, rc, 0, None))?;
+            let outcome = catch_unwind(AssertUnwindSafe(|| k.run_one_batch(limit_arg)));
             let res = match outcome {
                 Ok(res) => res,
                 Err(_) => {
@@ -1788,18 +1889,22 @@ impl PyKernel {
                     return Err(map_error_code(py, ERR_PANIC, 0, None));
                 }
             };
-            if self.leaked_buffer.get() {
-                return self.handle_step_outcome(py, res);
-            }
-            if res.status < 0 || res.status == STEP_FINISHED || res.status == RUN_SNAPSHOT_REQUESTED
+            total_processed =
+                total_processed.saturating_add(res.processed_event_count.saturating_sub(before));
+            if self.leaked_buffer.get()
+                || res.status < 0
+                || res.status == STEP_FINISHED
+                || res.status == RUN_SNAPSHOT_REQUESTED
+                || res.status == RUN_LIMIT_REACHED
             {
                 return self.handle_step_outcome(py, res);
             }
-            steps = steps.saturating_add(1);
             if let Some(limit) = max_events
-                && steps >= limit
+                && total_processed >= limit
             {
-                return self.handle_step_outcome(py, res);
+                let mut out = res;
+                out.status = RUN_LIMIT_REACHED;
+                return self.handle_step_outcome(py, out);
             }
         }
     }
@@ -2134,6 +2239,7 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("STEP_FINISHED", STEP_FINISHED)?;
     m.add("RUN_LIMIT_REACHED", RUN_LIMIT_REACHED)?;
     m.add("RUN_SNAPSHOT_REQUESTED", RUN_SNAPSHOT_REQUESTED)?;
+    m.add("DEFAULT_STRATEGY_EVENT_MASK", DEFAULT_STRATEGY_EVENT_MASK)?;
 
     m.add_class::<PyKernelConfig>()?;
     m.add_class::<PyStepResult>()?;

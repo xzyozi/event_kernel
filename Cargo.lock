@@ -103,7 +103,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "event-kernel-adapters"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "event-kernel-core",
  "parquet",
@@ -111,18 +111,18 @@ dependencies = [
 
 [[package]]
 name = "event-kernel-capi"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "event-kernel-core",
 ]
 
 [[package]]
 name = "event-kernel-core"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "event-kernel-py"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "event-kernel-adapters",
  "event-kernel-core",
@@ -315,9 +315,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"
