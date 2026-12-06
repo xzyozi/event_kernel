@@ -37,7 +37,7 @@
 ```toml
 [dependencies]
 event-kernel-core = { path = "external/event_kernel/core" }
-# 既製の汎用フィード・永続化実装を使う場合（軽量利用時は default-features = false で parquet 除外可）
+# 既製の汎用フィード・永続化実装を使う場合（Parquet 利用時は features = ["parquet"] を指定）
 event-kernel-adapters = { path = "external/event_kernel/adapters" }
 # 金融ドメインの標準ペイロード型・SimExecutionAdapter・MarketKernel ラッパを使う場合
 event-kernel-finance = { path = "external/event_kernel/finance" }
@@ -47,14 +47,14 @@ event-kernel-finance = { path = "external/event_kernel/finance" }
 
 - **`core/` (`ek_core`, `#![no_std]`)**: 既製のフィード・環境実装は持たず、入出力は trait（ポート）のみで受け取ります。最小の `no_std` / `#![forbid(unsafe_code)]` 境界を保つための方針です（詳細は [EK-DD-001](docs/design/EK-DD-001_カーネルコア詳細設計書.md) 2.7 節、2.8 節と `core/src/ports.rs`）。
 - **`adapters/` (`ek_adapters`, `std` / `#![forbid(unsafe_code)]`)**: 汎用的な外部ポート実装を提供します（金融ドメイン知識を含みません）。
-  - **フィード（`EventFeedPort`）**: `VecFeedAdapter`（インメモリ、既定で `seekable: true`）、`CsvFeed`、`BinarySoaFeed`、`ParquetFeed`（`parquet` feature、既定有効）
+  - **フィード（`EventFeedPort`）**: `VecFeedAdapter`（インメモリ、既定で `seekable: true`）、`CsvFeed`、`BinarySoaFeed`、`ParquetFeed`（`parquet` feature、明示オプトイン）
   - **環境（`EnvironmentPort`）**: `NullEnvironment`（無状態・応答なし）
   - **永続化（`SnapshotPort` / `TraceSink`）**: `MemorySnapshotStore`、`DiskSnapshotStore`（原子書き込み）、`DiskTraceSink`、`TraceLogReader`
 - **`finance/` (`ek_finance`, `std` / `#![forbid(unsafe_code)]`)**: 金融ドメイン向けの既製実装・ラッパを提供します。
   - **標準ペイロード型・Codec**: `Tick` / `Bar` / `BookUpdateView` / `Indicator` / `Timer` / `OrderAck` / `Fill`（`#[inline]` かつゼロアロケーション）
   - **約定環境（`EnvironmentPort`）**: `SimExecutionAdapter`（決定論遅延・状態保存/復元対応）
   - **上位ラッパ**: `FinanceConfig` / `MarketKernel`（具象型ジェネリクスによる静的ディスパッチ維持）
-  - **注意（`NFR-02`）**: `SimExecutionAdapter` は汎用 `std` 実装であり `on_arrival` 内で `Vec` / `VecDeque` を確保するため、ホットパス動的確保ゼロ（`NFR-02`）が必須の用途では `core/` のポート trait を自前で実装してください。また `adapters/Cargo.toml` の `parquet` 依存は `default-features = false` で無効化できます。
+  - **注意（`NFR-02`）**: `SimExecutionAdapter` は汎用 `std` 実装であり `on_arrival` 内で `Vec` / `VecDeque` を確保するため、ホットパス動的確保ゼロ（`NFR-02`）が必須の用途では `core/` のポート trait を自前で実装してください。また `adapters/Cargo.toml` の `parquet` 依存は明示オプトイン（`default = []`）です。
 
 ### `core/` のポート実装範囲（自前実装する場合）
 

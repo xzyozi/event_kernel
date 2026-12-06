@@ -33,7 +33,9 @@ jobs:
       - name: QG-001 Rust format
         run: cargo fmt --all --check
       - name: QG-002 Rust clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p event-kernel-adapters --all-features --all-targets --locked -- -D warnings
       - name: QG-003 core crate attributes
         run: python3 .github/scripts/check_core_attrs.py
 
@@ -55,7 +57,9 @@ jobs:
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - name: QG-004, QG-005, and QG-006 Rust tests
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test -p event-kernel-adapters --all-features --locked
 
   ffi-gates:
     name: FFI Contract, Header & Wheel (QG-007, QG-012, QG-013) on ${{ matrix.os }}

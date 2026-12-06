@@ -13,3 +13,4 @@ panic = "unwind"
 [profile.release]
 lto = true
 panic = "unwind"
+strip = "debuginfo"

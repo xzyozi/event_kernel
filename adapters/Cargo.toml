@@ -10,7 +10,7 @@ description = "Deterministic Event Kernel の外部ポート実装・ファイ�
 name = "ek_adapters"
 
 [features]
-default = ["parquet"]
+default = []
 parquet = ["dep:parquet"]
 
 [dependencies]
