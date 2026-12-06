@@ -9,6 +9,10 @@ description = "Deterministic Event Kernel の外部ポート実装・ファイ�
 [lib]
 name = "ek_adapters"
 
+[features]
+default = ["parquet"]
+parquet = ["dep:parquet"]
+
 [dependencies]
 event-kernel-core = { path = "../core" }
-parquet = { version = "60.2.0", default-features = false, features = ["snap", "flate2-zlib-rs"] }
+parquet = { version = "60.2.0", optional = true, default-features = false, features = ["snap", "flate2-zlib-rs"] }

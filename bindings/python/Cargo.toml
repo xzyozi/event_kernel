@@ -16,4 +16,5 @@ extension-module = ["pyo3/extension-module"]
 [dependencies]
 event-kernel-adapters = { path = "../../adapters" }
 event-kernel-core = { path = "../../core" }
+event-kernel-finance = { path = "../../finance" }
 pyo3 = "0.30.1"

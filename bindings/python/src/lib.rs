@@ -706,36 +706,20 @@ impl ResultTables {
     fn record_fill(&mut self, header: EventHeader, payload: &[u8]) {
         self.fills_ts.push(header.timestamp_ns);
         self.fills_seq.push(header.sequence_id);
-        // ペイロード先頭に i64/u64 等があれば読み出し、不足時は0とする決定論的マッピング。
-        let action_id = payload
-            .get(0..8)
-            .and_then(|b| b.try_into().ok())
-            .map_or(header.sequence_id, u64::from_le_bytes);
-        let instrument_id = payload
-            .get(8..12)
-            .and_then(|b| b.try_into().ok())
-            .map_or(header.stream_id, u32::from_le_bytes);
-        let side = payload
-            .get(12)
-            .map_or(1i8, |&b| if b == 0 { 1 } else { b as i8 });
-        let fill_price = payload
-            .get(16..24)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        let fill_qty = payload
-            .get(24..32)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        let fee = payload
-            .get(32..40)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        self.fills_action_id.push(action_id);
-        self.fills_instrument.push(instrument_id);
-        self.fills_side.push(side);
-        self.fills_price.push(fill_price);
-        self.fills_qty.push(fill_qty);
-        self.fills_fee.push(fee);
+        let fill = ek_finance::Fill::decode(payload).unwrap_or(ek_finance::Fill {
+            action_id: header.sequence_id,
+            instrument_id: header.stream_id,
+            side: 1,
+            fill_price: 0,
+            fill_qty: 0,
+            fee: 0,
+        });
+        self.fills_action_id.push(fill.action_id);
+        self.fills_instrument.push(fill.instrument_id);
+        self.fills_side.push(fill.side);
+        self.fills_price.push(fill.fill_price);
+        self.fills_qty.push(fill.fill_qty);
+        self.fills_fee.push(fill.fee);
     }
 }
 
@@ -951,26 +935,13 @@ pub struct PySimExecution {
 
 impl PySimExecution {
     fn apply_fill(&mut self, payload: &[u8]) {
-        let side = payload
-            .get(12)
-            .map_or(1i64, |&b| if b == 0 { 1 } else { i64::from(b as i8) });
-        let fill_price = payload
-            .get(16..24)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let fill_qty = payload
-            .get(24..32)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let fee = payload
-            .get(32..40)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let signed_qty = side.saturating_mul(fill_qty);
-        let notional = signed_qty.saturating_mul(fill_price);
-        self.cash = self.cash.saturating_sub(notional).saturating_sub(fee);
+        let fill = ek_finance::Fill::decode(payload).unwrap_or_default();
+        let side = i64::from(if fill.side == 0 { 1 } else { fill.side });
+        let signed_qty = side.saturating_mul(fill.fill_qty);
+        let notional = signed_qty.saturating_mul(fill.fill_price);
+        self.cash = self.cash.saturating_sub(notional).saturating_sub(fill.fee);
         self.position_qty = self.position_qty.saturating_add(signed_qty);
-        self.last_price = fill_price;
+        self.last_price = fill.fill_price;
     }
 
     fn equity_snapshot(&self) -> (i64, i64) {
@@ -1014,7 +985,7 @@ impl EnvironmentPort for PyExecPortAdapter {
             PyExecKind::Native(sim) => {
                 let _rnd = rng.next_u64();
                 let mut payload = vec![0u8; event.payload.len()];
-                ek_adapters::write_standard_fill_payload(
+                ek_finance::write_standard_fill_payload(
                     &mut payload,
                     event.header.sequence_id,
                     0,

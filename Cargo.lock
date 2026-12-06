@@ -121,11 +121,20 @@ name = "event-kernel-core"
 version = "0.2.0"
 
 [[package]]
+name = "event-kernel-finance"
+version = "0.2.0"
+dependencies = [
+ "event-kernel-adapters",
+ "event-kernel-core",
+]
+
+[[package]]
 name = "event-kernel-py"
 version = "0.2.0"
 dependencies = [
  "event-kernel-adapters",
  "event-kernel-core",
+ "event-kernel-finance",
  "pyo3",
 ]
 
