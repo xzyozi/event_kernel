@@ -18,7 +18,7 @@ from event_kernel._core import (
     EventBatchView,
     EventRecordView,
     HistoryView,
-    InMemoryMarketFeed,
+    InMemoryEventFeed,
     Kernel,
     KernelCapacityError,
     KernelConfig,
@@ -26,6 +26,7 @@ from event_kernel._core import (
     KernelFatalError,
     KernelPanicError,
     KernelPoisonedError,
+    NullEnvironment,
     PortFailureError,
     ReentrantError,
     ResultOverflowError,
@@ -39,6 +40,9 @@ from event_kernel._core import (
     StrategyContext,
     StrategyFailureError,
 )
+
+# 移行互換 re-export（新規利用は `event_kernel.finance` を推奨）
+InMemoryMarketFeed = InMemoryEventFeed
 
 
 class StepStatus(IntEnum):
@@ -79,6 +83,7 @@ __all__ = [
     "EventRecordView",
     "EventType",
     "HistoryView",
+    "InMemoryEventFeed",
     "event_type_bit",
     "InMemoryMarketFeed",
     "Kernel",
@@ -88,6 +93,7 @@ __all__ = [
     "KernelFatalError",
     "KernelPanicError",
     "KernelPoisonedError",
+    "NullEnvironment",
     "PortFailureError",
     "ReentrantError",
     "ResultOverflowError",
