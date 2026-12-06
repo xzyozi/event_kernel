@@ -53,10 +53,8 @@ class EkKernelConfig(ctypes.Structure):
         ("strategy_arena_size", ctypes.c_uint64),
         ("action_queue_capacity", ctypes.c_uint32),
         ("payload_record_size", ctypes.c_uint32),
-        ("price_scale_exp", ctypes.c_int32),
-        ("qty_scale_exp", ctypes.c_int32),
         ("prng_seed", ctypes.c_uint64),
-        ("exec_state_max_bytes", ctypes.c_uint32),
+        ("env_state_max_bytes", ctypes.c_uint32),
         ("feed_token_max_bytes", ctypes.c_uint32),
         ("hash_interval", ctypes.c_uint64),
         ("trace_enabled", ctypes.c_uint8),
@@ -184,11 +182,11 @@ EXEC_STATE_FN = ctypes.CFUNCTYPE(
 )
 
 
-class EkExecVTable(ctypes.Structure):
+class EkEnvVTable(ctypes.Structure):
     _fields_ = [
         ("user_data", ctypes.c_void_p),
         ("on_arrival", EXEC_ON_ARRIVAL_FN),
-        ("on_market_event", EXEC_ON_MARKET_FN),
+        ("on_observation", EXEC_ON_MARKET_FN),
         ("poll_result", EXEC_POLL_FN),
         ("capture_state", EXEC_CAPTURE_FN),
         ("validate_state", EXEC_STATE_FN),
@@ -251,7 +249,7 @@ def _setup_capi_signatures(lib: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.POINTER(EkKernelConfig),
         ctypes.POINTER(EkFeedVTable),
         ctypes.c_size_t,
-        ctypes.POINTER(EkExecVTable),
+        ctypes.POINTER(EkEnvVTable),
         ctypes.c_void_p,
         ctypes.POINTER(EkStrategyVTable),
         ctypes.POINTER(ctypes.c_void_p),
@@ -289,7 +287,7 @@ def test_tc018_tc019_capi_abi_version_layout_and_null_guards() -> None:
     minor = ctypes.c_uint32(0)
     rc = lib.ek_capi_abi_version(ctypes.byref(major), ctypes.byref(minor))
     assert rc == 0
-    assert (major.value, minor.value) == (0, 2)
+    assert (major.value, minor.value) == (1, 0)
 
     assert lib.ek_capi_abi_version(None, ctypes.byref(minor)) == -1
     assert lib.ek_kernel_step(None, None) == -1
@@ -425,10 +423,8 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
         strategy_arena_size=256,
         action_queue_capacity=128,
         payload_record_size=64,
-        price_scale_exp=-2,
-        qty_scale_exp=-2,
         prng_seed=42,
-        exec_state_max_bytes=1024,
+        env_state_max_bytes=1024,
         feed_token_max_bytes=4096,
         hash_interval=0,
         trace_enabled=False,
@@ -454,10 +450,8 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
         strategy_arena_size=256,
         action_queue_capacity=128,
         payload_record_size=64,
-        price_scale_exp=-2,
-        qty_scale_exp=-2,
         prng_seed=42,
-        exec_state_max_bytes=1024,
+        env_state_max_bytes=1024,
         feed_token_max_bytes=4096,
         hash_interval=0,
         trace_enabled=0,
@@ -588,7 +582,7 @@ def test_tc022_v03_capi_and_python_pyo3_state_digest_parity() -> None:
         return 0
 
     feed_vt = EkFeedVTable(None, c_peek, c_pop, c_pos, c_val, c_seek)
-    exec_vt = EkExecVTable(None, c_on_arrival, c_on_market, c_poll, c_cap_exec, c_val_exec, c_rest_exec)
+    exec_vt = EkEnvVTable(None, c_on_arrival, c_on_market, c_poll, c_cap_exec, c_val_exec, c_rest_exec)
     strat_vt = EkStrategyVTable(None, c_on_event, STRATEGY_ON_EVENTS_FN())
 
     handle = ctypes.c_void_p()
@@ -1000,7 +994,7 @@ def test_python_batch_execution_subscription_mask_and_snapshot_v2(tmp_path: Path
         def on_arrival(self, _hdr: Any, _pl: bytes, _rnd: int) -> None:
             pass
 
-        def on_market_event(self, _hdr: Any, _pl: bytes, _hlen: int, _rnd: int) -> None:
+        def on_observation(self, _hdr: Any, _pl: bytes, _hlen: int, _rnd: int) -> None:
             self.market_calls += 1
 
         def poll_result(self) -> None:

@@ -9,8 +9,8 @@ use crate::status::{ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_MISMATCH};
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"EKSN";
 /// スナップショットヘッダのバイト数。
 pub const SNAPSHOT_HEADER_SIZE: usize = 64;
-/// スナップショット形式の主版数（`CONFIG_SECTION` 拡張に伴い v2 へ更新）。
-pub const SNAPSHOT_FORMAT_MAJOR: u16 = 2;
+/// スナップショット形式の主版数（`CONFIG_SECTION` 汎用化・スケール削除に伴い v3 へ更新）。
+pub const SNAPSHOT_FORMAT_MAJOR: u16 = 3;
 /// スナップショット形式の副版数。
 pub const SNAPSHOT_FORMAT_MINOR: u16 = 0;
 /// 初版スナップショットに含まれる必須セクション数。
@@ -207,7 +207,7 @@ fn validate_format_sections<'a>(
         snap_cfg.feed_token_max_bytes,
         require_seekable_feeds,
     )?;
-    let exec_state = parse_exec_state(exec_state_sec, snap_cfg.exec_state_max_bytes)?;
+    let exec_state = parse_exec_state(exec_state_sec, snap_cfg.env_state_max_bytes)?;
 
     Ok(ParsedHeaderSections {
         snap_cfg,
@@ -276,10 +276,8 @@ struct SnapshotConfig {
     strategy_arena_size: u64,
     action_queue_capacity: u32,
     payload_record_size: u32,
-    price_scale_exp: i32,
-    qty_scale_exp: i32,
     prng_algorithm: u16,
-    exec_state_max_bytes: u32,
+    env_state_max_bytes: u32,
     feed_token_max_bytes: u32,
     strategy_event_mask: u32,
     strategy_batch_size: u32,
@@ -294,9 +292,7 @@ impl SnapshotConfig {
             && self.strategy_arena_size == cfg.strategy_arena_size
             && self.action_queue_capacity == cfg.action_queue_capacity
             && self.payload_record_size == cfg.payload_record_size
-            && self.price_scale_exp == cfg.price_scale_exp
-            && self.qty_scale_exp == cfg.qty_scale_exp
-            && self.exec_state_max_bytes == cfg.exec_state_max_bytes
+            && self.env_state_max_bytes == cfg.env_state_max_bytes
             && self.feed_token_max_bytes == cfg.feed_token_max_bytes
             && self.strategy_event_mask == cfg.strategy_event_mask
             && self.strategy_batch_size == cfg.strategy_batch_size
@@ -304,16 +300,16 @@ impl SnapshotConfig {
 }
 
 fn parse_config_section(sec: &[u8]) -> Result<SnapshotConfig, i32> {
-    if sec.len() != 72 {
+    if sec.len() != 64 {
         return Err(ERR_SNAPSHOT_INVALID);
     }
-    let reserved0 = read_u16(sec, 50)?;
-    let reserved1 = read_u32(sec, 60)?;
+    let reserved0 = read_u16(sec, 42)?;
+    let reserved1 = read_u32(sec, 52)?;
     if reserved0 != 0 || reserved1 != 0 {
         return Err(ERR_SNAPSHOT_INVALID);
     }
-    let strategy_event_mask = read_u32(sec, 64)?;
-    let strategy_batch_size = read_u32(sec, 68)?;
+    let strategy_event_mask = read_u32(sec, 56)?;
+    let strategy_batch_size = read_u32(sec, 60)?;
     if strategy_batch_size == 0 {
         return Err(ERR_SNAPSHOT_INVALID);
     }
@@ -325,11 +321,9 @@ fn parse_config_section(sec: &[u8]) -> Result<SnapshotConfig, i32> {
         strategy_arena_size: read_u64(sec, 24)?,
         action_queue_capacity: read_u32(sec, 32)?,
         payload_record_size: read_u32(sec, 36)?,
-        price_scale_exp: read_i32(sec, 40)?,
-        qty_scale_exp: read_i32(sec, 44)?,
-        prng_algorithm: read_u16(sec, 48)?,
-        exec_state_max_bytes: read_u32(sec, 52)?,
-        feed_token_max_bytes: read_u32(sec, 56)?,
+        prng_algorithm: read_u16(sec, 40)?,
+        env_state_max_bytes: read_u32(sec, 44)?,
+        feed_token_max_bytes: read_u32(sec, 48)?,
         strategy_event_mask,
         strategy_batch_size,
     })
@@ -382,7 +376,7 @@ fn validate_merge_heads(sec: &[u8], stream_count: u32, record_size: usize) -> Re
                     .get(pos..pos + record_size)
                     .ok_or(ERR_SNAPSHOT_INVALID)?;
                 let h = validate_event_record(rec)?;
-                if h.stream_id != expected_stream || !event_type::is_market(h.event_type) {
+                if h.stream_id != expected_stream || !event_type::is_observation(h.event_type) {
                     return Err(ERR_SNAPSHOT_INVALID);
                 }
                 pos += record_size;
@@ -423,7 +417,7 @@ fn validate_event_list(
             .get(off..off + record_size)
             .ok_or(ERR_SNAPSHOT_INVALID)?;
         let h = validate_event_record(rec)?;
-        if market_only && !event_type::is_market(h.event_type) {
+        if market_only && !event_type::is_observation(h.event_type) {
             return Err(ERR_SNAPSHOT_INVALID);
         }
     }
@@ -560,12 +554,6 @@ fn read_u64(bytes: &[u8], off: usize) -> Result<u64, i32> {
     let slice = bytes.get(off..off + 8).ok_or(ERR_SNAPSHOT_INVALID)?;
     let arr: [u8; 8] = slice.try_into().map_err(|_| ERR_SNAPSHOT_INVALID)?;
     Ok(u64::from_le_bytes(arr))
-}
-
-fn read_i32(bytes: &[u8], off: usize) -> Result<i32, i32> {
-    let slice = bytes.get(off..off + 4).ok_or(ERR_SNAPSHOT_INVALID)?;
-    let arr: [u8; 4] = slice.try_into().map_err(|_| ERR_SNAPSHOT_INVALID)?;
-    Ok(i32::from_le_bytes(arr))
 }
 
 fn read_i64(bytes: &[u8], off: usize) -> Result<i64, i32> {

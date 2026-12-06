@@ -50,7 +50,7 @@ fn sensor_records(readings: &[i64]) -> Vec<EventInputRecord> {
         .collect()
 }
 
-/// 価格・数量のスケールは使わないので 0 にする。
+/// 汎用設定（金融固有のスケール設定等は持たない）。
 fn config() -> KernelConfig {
     KernelConfig {
         history_ring_len: 16,
@@ -59,10 +59,8 @@ fn config() -> KernelConfig {
         strategy_arena_size: 256,
         action_queue_capacity: 64,
         payload_record_size: 32,
-        price_scale_exp: 0,
-        qty_scale_exp: 0,
         prng_seed: 1,
-        exec_state_max_bytes: 1024,
+        env_state_max_bytes: 1024,
         feed_token_max_bytes: 64,
         hash_interval: 0,
         trace_enabled: false,

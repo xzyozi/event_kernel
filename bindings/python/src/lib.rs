@@ -20,7 +20,7 @@ use ek_core::{
     ERR_CAUSALITY_VIOLATION, ERR_INVALID_ARGUMENT, ERR_PANIC, ERR_POISONED, ERR_PORT_FAILURE,
     ERR_QUEUE_FULL, ERR_REENTRANT, ERR_RESULT_OVERFLOW, ERR_SEQUENCE_VIOLATION,
     ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO, ERR_SNAPSHOT_MISMATCH, ERR_SNAPSHOT_UNSUPPORTED,
-    ERR_STRATEGY_FAILURE, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition,
+    ERR_STRATEGY_FAILURE, EnvironmentPort, EventFeedPort, EventHeader, EventRecord, FeedPosition,
     HandleState, HistoryView, Kernel, KernelConfig, OK, PortError, Prng, RUN_LIMIT_REACHED,
     RUN_SNAPSHOT_REQUESTED, STEP_FINISHED, SnapshotPort, StepResult, Strategy, StrategyStatus,
     TraceHeader, TraceRecord, TraceSink, ViewLease, ViewToken, event_type,
@@ -171,10 +171,8 @@ impl PyKernelConfig {
         strategy_arena_size=0,
         action_queue_capacity=1024,
         payload_record_size=64,
-        price_scale_exp=-2,
-        qty_scale_exp=-2,
         prng_seed=0,
-        exec_state_max_bytes=1024,
+        env_state_max_bytes=1024,
         feed_token_max_bytes=4096,
         hash_interval=0,
         trace_enabled=false,
@@ -190,10 +188,8 @@ impl PyKernelConfig {
         strategy_arena_size: u64,
         action_queue_capacity: u32,
         payload_record_size: u32,
-        price_scale_exp: i32,
-        qty_scale_exp: i32,
         prng_seed: u64,
-        exec_state_max_bytes: u32,
+        env_state_max_bytes: u32,
         feed_token_max_bytes: u32,
         hash_interval: u64,
         trace_enabled: bool,
@@ -208,9 +204,7 @@ impl PyKernelConfig {
             || action_queue_capacity == 0
             || !payload_record_size.is_multiple_of(8)
             || payload_record_size < 16
-            || price_scale_exp > 0
-            || qty_scale_exp > 0
-            || !exec_state_max_bytes.is_multiple_of(8)
+            || !env_state_max_bytes.is_multiple_of(8)
             || feed_token_max_bytes == 0
             || strategy_batch_size == 0
         {
@@ -234,10 +228,8 @@ impl PyKernelConfig {
                 strategy_arena_size,
                 action_queue_capacity,
                 payload_record_size,
-                price_scale_exp,
-                qty_scale_exp,
                 prng_seed,
-                exec_state_max_bytes,
+                env_state_max_bytes,
                 feed_token_max_bytes,
                 hash_interval,
                 trace_enabled,
@@ -279,23 +271,13 @@ impl PyKernelConfig {
     }
 
     #[getter]
-    fn price_scale_exp(&self) -> i32 {
-        self.inner.price_scale_exp
-    }
-
-    #[getter]
-    fn qty_scale_exp(&self) -> i32 {
-        self.inner.qty_scale_exp
-    }
-
-    #[getter]
     fn prng_seed(&self) -> u64 {
         self.inner.prng_seed
     }
 
     #[getter]
-    fn exec_state_max_bytes(&self) -> u32 {
-        self.inner.exec_state_max_bytes
+    fn env_state_max_bytes(&self) -> u32 {
+        self.inner.env_state_max_bytes
     }
 
     #[getter]
@@ -1022,7 +1004,7 @@ struct PyExecPortAdapter {
     last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
-impl ExecutionPort for PyExecPortAdapter {
+impl EnvironmentPort for PyExecPortAdapter {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         let mut kind = self
             .kind
@@ -1070,7 +1052,7 @@ impl ExecutionPort for PyExecPortAdapter {
         }
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,
@@ -1083,9 +1065,14 @@ impl ExecutionPort for PyExecPortAdapter {
         match &mut *kind {
             PyExecKind::Native(_) => Ok(()),
             PyExecKind::PythonObj(obj) => Python::attach(|py| {
-                if !obj.bind(py).hasattr("on_market_event").unwrap_or(false) {
+                let bound = obj.bind(py);
+                let method = if bound.hasattr("on_observation").unwrap_or(false) {
+                    "on_observation"
+                } else if bound.hasattr("on_market_event").unwrap_or(false) {
+                    "on_market_event"
+                } else {
                     return Ok(());
-                }
+                };
                 let rnd = rng.next_u64();
                 let hdr = (
                     event.header.timestamp_ns,
@@ -1099,7 +1086,7 @@ impl ExecutionPort for PyExecPortAdapter {
                     ERR_PORT_FAILURE,
                     obj.call_method1(
                         py,
-                        "on_market_event",
+                        method,
                         (hdr, PyBytes::new(py, event.payload), history.len(), rnd),
                     ),
                 )

@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "1.4"
+version: "2.0"
 created_at: "2026-11-26"
-updated_at: "2026-12-03"
+updated_at: "2026-12-05"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -164,10 +164,8 @@ flowchart LR
 | `strategy_arena_size`   | `uint64_t` |    必須    |  不可  | `8` の倍数                                                 |
 | `action_queue_capacity` | `uint32_t` |    必須    |  不可  | `1` 以上                                                   |
 | `payload_record_size`   | `uint32_t` |    必須    |  不可  | `8` の倍数かつ `16` 以上（標準 `64`）                      |
-| `price_scale_exp`       | `int32_t`  |    必須    |  不可  | `0` 以下                                                   |
-| `qty_scale_exp`         | `int32_t`  |    必須    |  不可  | `0` 以下                                                   |
 | `prng_seed`             | `uint64_t` |    必須    |  不可  | 任意の64ビット値                                           |
-| `exec_state_max_bytes`  | `uint32_t` |    必須    |  不可  | `8` の倍数                                                 |
+| `env_state_max_bytes`   | `uint32_t` |    必須    |  不可  | `8` の倍数                                                 |
 | `feed_token_max_bytes`  | `uint32_t` |    必須    |  不可  | `1` 以上（標準 `4096`）                                    |
 | `hash_interval`         | `uint64_t` |    必須    |  不可  | `0` はステップごとのハッシュ計算を無効化                   |
 | `trace_enabled`         | `uint8_t`  |    必須    |  不可  | `0`（false）または `1`（true）。その他は `ERR_INVALID_ARGUMENT` |
@@ -210,10 +208,10 @@ flowchart LR
 
 - **外部ポート vtable 契約**: すべて `user_data: void*` を第1引数に取り、C 関数戻り値（`0` 成功 / 負値失敗）を返す。各メソッド内部でパニックを起こしてはならない。
   - `EkFeedVTable`: `peek_next_timestamp`, `pop_next`, `position`, `validate_position`, `seek`。
-  - `EkExecVTable`: `on_arrival`（引数に `EkPrng*` を含む）, `on_market_event`（引数に `EkPrng*` を含む）, `poll_result`（1件ずつバッファへ書き出し `bool` 出力を返す）, `capture_state`, `validate_state`, `restore_state`。
+  - `EkEnvVTable`（旧 `EkExecVTable`）: `on_arrival`（引数に `EkPrng*` を含む）, `on_observation`（旧 `on_market_event`、引数に `EkPrng*` を含む）, `poll_result`（1件ずつバッファへ書き出し `bool` 出力を返す）, `capture_state`, `validate_state`, `restore_state`。
   - `EkSnapVTable`: `store(user_data, blob_ptr, blob_len, logical_time_ns, event_count)`（`capture` 時に呼ぶ。`load` は `core` から呼ばずホスト層が管理する）。
   - `EkTraceVTable`: `write_header`, `write`（`trace_enabled == 1` のとき必須。`0` のときは NULL 可）。
-  - `EkStrategyVTable`: `on_event`（単一イベント通知）および `on_events`（通常実行バッチ通知、`count` 件連続レコード。`NULL` 時は `on_event` へ順次フォールバック）。少なくとも一方を非 NULL とすること（C ABI バージョン `0.2`）。
+  - `EkStrategyVTable`: `on_event`（単一イベント通知）および `on_events`（通常実行バッチ通知、`count` 件連続レコード。`NULL` 時は `on_event` へ順次フォールバック）。少なくとも一方を非 NULL とすること（C ABI バージョン `1.0`）。
 
 #### 4.1.3 エラー応答（C ABI）
 
@@ -253,7 +251,7 @@ flowchart LR
 
 | クラス / 関数        | メンバー / 引数                                                      | 戻り値型         | 必須性・制約・振る舞い                                                       |
 | :------------------- | :------------------------------------------------------------------- | :--------------- | :--------------------------------------------------------------------------- |
-| `KernelConfig`       | `history_ring_len`, `arena_size`, `strategy_arena_offset`, `strategy_arena_size`, `action_queue_capacity`, `payload_record_size=64`, `price_scale_exp`, `qty_scale_exp`, `prng_seed`, `exec_state_max_bytes`, `feed_token_max_bytes=4096`, `hash_interval=0`, `trace_enabled=False`, `max_total_bytes=268_435_456`, `strategy_event_mask=DEFAULT_STRATEGY_EVENT_MASK`, `strategy_batch_size=1` | `KernelConfig` | 不変データオブジェクト。制約違反時は `ValueError`（補助 `EventType` / `event_type_bit` を公開） |
+| `KernelConfig`       | `history_ring_len`, `arena_size`, `strategy_arena_offset`, `strategy_arena_size`, `action_queue_capacity`, `payload_record_size=64`, `prng_seed=0`, `env_state_max_bytes=1024`, `feed_token_max_bytes=4096`, `hash_interval=0`, `trace_enabled=False`, `max_total_bytes=268_435_456`, `strategy_event_mask=DEFAULT_STRATEGY_EVENT_MASK`, `strategy_batch_size=1` | `KernelConfig` | 不変データオブジェクト。制約違反時は `ValueError`（補助 `EventType` / `event_type_bit` を公開） |
 | `Kernel(config, feeds, execution, strategy, trace_sink=None)` | `trace_sink` は `trace_enabled=True` のとき必須、`False` のとき省略可 | `Kernel` | 初期化時に全メモリを確保し `Ready` 状態で生成。容量超過は `KernelCapacityError` |
 | `Kernel.init_strategy_arena(offset, data)` | `offset: int`（8の倍数）, `data: bytes | bytearray | memoryview` | `None` | `Ready` かつ `processed_event_count == 0` のときのみ書込可。違反時は `ValueError` |
 | `Kernel.read_strategy_arena(offset=0, length=None)` | `offset: int`, `length: int | None`（省略時は残り全体） | `bytes` | コピーを返す読み取り専用操作（状態不変） |
@@ -439,3 +437,4 @@ sequenceDiagram
 | Rev.1.2 | 2026-12-03 | xzyozi | 4.3.1節に `EK-DS-001` 2.4節 `Fill` 標準ペイロード配置との対応を追記した（Issue #42）。 |
 | Rev.1.3 | 2026-12-03 | xzyozi | 4.1節（4.2節参照）に `action_queue_capacity` の推奨サイジング算出目安と `ERR_RESULT_OVERFLOW` 確定指針を追記した（Issue #45 案B）。 |
 | Rev.1.4 | 2026-12-03 | xzyozi | C ABI (`0.2`: `EkKernelConfig`/`EkStrategyVTable::on_events`) および Python API（`KernelConfig.strategy_event_mask`/`strategy_batch_size`、`EventType`/`event_type_bit`、通常実行ハイブリッドバッチ `on_events`）を反映した（Issue #43/#44）。 |
+| Rev.2.0 | 2026-12-05 | xzyozi | Issue #57（汎用化）：C ABI を `1.0` へ引き上げ（`EkKernelConfig` から `price_scale_exp`/`qty_scale_exp` 削除・`env_state_max_bytes` 改称、`EkEnvVTable`/`on_observation` 化）、Python `KernelConfig` を同期した（Python 側ポートは互換維持のため `on_observation`/`on_market_event` 双方を許容）。 |

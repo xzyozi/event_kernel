@@ -5,9 +5,9 @@ document_number: "EK-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "approved"
-version: "1.6"
+version: "1.7"
 created_at: "2026-11-25"
-updated_at: "2026-12-04"
+updated_at: "2026-12-05"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "カーネルコア（core）のハンドル操作、イベントループ、ポートと戦略の呼び出し契約、状態遷移、エラーコード、機能テスト要件を定義し、実装と境界層の不整合を防ぐため"
@@ -32,7 +32,7 @@ related_documents:
 
 ### 1.1 モジュールの目的
 
-`core/` ディレクトリ配下のクレート（パッケージ名 `event-kernel-core`、ライブラリ名 `ek_core`。Rust 組み込みの `core` クレートとの衝突を避けるため）が公開する、カーネルのハンドル操作（作成、ステップ実行、連続実行、スナップショット、復元、破棄）と、4つのポート（`ClockPort`、`EventFeedPort`、`ExecutionPort`、`SnapshotPort`）および戦略（`Strategy`）の呼び出し契約を定義する。BD のコンポーネント C-001〜C-011 と C-015 が対象である。
+`core/` ディレクトリ配下のクレート（パッケージ名 `event-kernel-core`、ライブラリ名 `ek_core`。Rust 組み込みの `core` クレートとの衝突を避けるため）が公開する、カーネルのハンドル操作（作成、ステップ実行、連続実行、スナップショット、復元、破棄）と、4つのポート（`ClockPort`、`EventFeedPort`、`EnvironmentPort`、`SnapshotPort`）および戦略（`Strategy`）の呼び出し契約を定義する。BD のコンポーネント C-001〜C-011 と C-015 が対象である。
 
 ### 1.2 単一責任範囲 (SSOT) とデータ境界
 
@@ -176,10 +176,8 @@ related_documents:
 | `strategy_arena_size`   | `u64`    |  必須  |  不可  | 0            | 8の倍数                                                          |
 | `action_queue_capacity` | `u32`    |  必須  |  不可  | なし         | 1以上                                                            |
 | `payload_record_size`   | `u32`    |  必須  |  不可  | 64           | 8の倍数。16以上（アクションのペイロードが1バイト以上になるため） |
-| `price_scale_exp`       | `i32`    |  必須  |  不可  | なし         | 0以下                                                            |
-| `qty_scale_exp`         | `i32`    |  必須  |  不可  | なし         | 0以下                                                            |
 | `prng_seed`             | `u64`    |  必須  |  不可  | なし         | 任意の値。SplitMix64 で状態を展開する（2.6節）                   |
-| `exec_state_max_bytes`  | `u32`    |  必須  |  不可  | なし         | 8の倍数                                                          |
+| `env_state_max_bytes`   | `u32`    |  必須  |  不可  | なし         | 8の倍数                                                          |
 | `feed_token_max_bytes`  | `u32`    |  必須  |  不可  | 4096         | 1以上                                                            |
 | `hash_interval`         | `u64`    |  必須  |  不可  | 0            | 処理済みイベント数の間隔。0は、ハッシュを計算しない              |
 | `trace_enabled`         | `bool`   |  必須  |  不可  | false         | true の場合のみトレースを出力する                                |
@@ -294,14 +292,14 @@ related_documents:
 | `seek`                | 保存したトークンの位置へ戻す。戻した後の最初の `pop_next` は、保存時の先頭の次のイベントを返す（先頭自体は、スナップショットの `MERGE_HEADS` に保存されている）。**既存の状態を読まず、位置だけで状態を決める（全上書き）**                       |
 | 不変条件              | `peek` した時刻より前のイベントを、後から返してはならない。同一ストリーム内で、`(timestamp_ns, sequence_id)` は厳密に増加する                                                                                                                     |
 
-#### `ExecutionPort`（F-009）
+#### `EnvironmentPort`（F-009、旧 `ExecutionPort`）
 
 | 操作              | 呼び出されるとき                                               | 契約                                                                                                                                                                                                                                           |
 | :---------------- | :------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `on_arrival`      | `ActionArrival` イベントを配送するとき                         | 引数は、到達イベントの `EVENT_RECORD`（2.3節）と `&mut Prng`。内部状態を更新する。結果（応答 17〜31。`OrderAck`、`Fill` を含む）を、結果バッファへ積んでよい                                                                                                               |
-| `on_market_event` | 市場イベントを配送するとき（履歴への追加と戦略への通知より前） | 引数は、今の市場イベントの `EVENT_RECORD`、履歴ウィンドウの読み取り専用ビュー、および `&mut Prng`。**今のイベントは、履歴に含まれない**。履歴には、これより前に処理した現在時刻以下の市場イベントだけが入る。待機中のアクションの約定を判定し、結果を積んでよい |
-| `poll_result`     | `on_arrival` と `on_market_event` の直後に結果が尽きるまで繰り返す | 積まれた結果を、**生成した順**に1件ずつ `core` のバッファへ書き出し、`bool`（有無）を返す（動的確保をしないため）。同じ入力と状態からは、同じ順序で返さなければならない。`core` は、返された順に `sequence_id` を振り、`stream_id` を `0xFFFF_FF00`、`payload_idx` を `0` に上書きする |
-| `capture_state`   | `capture` のとき                                               | 内部状態を、決定的な直列化（DS 2.3節）で返す。長さは `exec_state_max_bytes` 以下                                                                                                                                                               |
+| `on_observation`  | 観測（市場）イベントを配送するとき（履歴への追加と戦略への通知より前） | 引数は、今の観測イベントの `EVENT_RECORD`、履歴ウィンドウの読み取り専用ビュー、および `&mut Prng`。**今のイベントは、履歴に含まれない**。履歴には、これより前に処理した現在時刻以下の観測イベントだけが入る。待機中のアクションへの応答を判定し、結果を積んでよい |
+| `poll_result`     | `on_arrival` と `on_observation` の直後に結果が尽きるまで繰り返す | 積まれた結果を、**生成した順**に1件ずつ `core` のバッファへ書き出し、`bool`（有無）を返す（動的確保をしないため）。同じ入力と状態からは、同じ順序で返さなければならない。`core` は、返された順に `sequence_id` を振り、`stream_id` を `0xFFFF_FF00`、`payload_idx` を `0` に上書きする |
+| `capture_state`   | `capture` のとき                                               | 内部状態を、決定的な直列化（DS 2.3節）で返す。長さは `env_state_max_bytes` 以下                                                                                                                                                               |
 | `restore_state`   | `restore` の適用フェーズ                                       | 内部状態を、バイト列だけから全上書きする。既存の状態を読まない                                                                                                                                                                                 |
 | `validate_state`  | `restore` の検証フェーズ                                       | バイト列が復元できるかを検査する。状態を変更しない                                                                                                                                                                                             |
 
@@ -480,7 +478,7 @@ sequenceDiagram
 
 - **検証フェーズ**: 次をすべて確認し、1つでも失敗したら、状態を変更せずにエラーコードを返す。
   - DS 4.3節の形式検査。失敗は `ERR_SNAPSHOT_INVALID`。
-  - `CONFIG` が、現在の設定と一致する（`history_ring_len`、`arena_size`、`strategy_arena_*`、`stream_count`、`action_queue_capacity`、`payload_record_size`、スケール、`exec_state_max_bytes`、`feed_token_max_bytes`、`strategy_event_mask`、`strategy_batch_size`）。`PRNG.algorithm` が現在の方式と一致する。失敗は `ERR_SNAPSHOT_MISMATCH`。
+  - `CONFIG` が、現在の設定と一致する（`history_ring_len`、`arena_size`、`strategy_arena_*`、`stream_count`、`action_queue_capacity`、`payload_record_size`、`env_state_max_bytes`、`feed_token_max_bytes`、`strategy_event_mask`、`strategy_batch_size`）。`PRNG.algorithm` が現在の方式と一致する。失敗は `ERR_SNAPSHOT_MISMATCH`。
   - `FEED_STATES` の `stream_id` が、登録済みのフィードと一致し、各フィードが位置トークンを受け付けられる。`EXEC_STATE` を `validate_state` が受け付ける。失敗は `ERR_SNAPSHOT_MISMATCH`。
 - **適用フェーズ**: すべてのセクションを書き込み、外部ポートへ位置と状態を戻す。途中で失敗した場合は、ロールバックできないので、`Poisoned` へ遷移し、`ERR_PORT_FAILURE` を返す。
 - **復元後のイベントのペイロード**: スナップショットのレコードは、ペイロードを含む。`core` は、復元したレコードを、そのまま自分の領域に置く。
@@ -605,3 +603,4 @@ sequenceDiagram
 | Rev.1.4 | 2026-12-03 | xzyozi | `strategy_batch_size`（ハイブリッドバッチ `on_events`、#43 案A）と `strategy_event_mask`（通知購読フィルタ、#44）を 2.3/2.8/3.1/3.3/5.1/5.3節へ反映し、スナップショット v2.0 と同期した。 |
 | Rev.1.5 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.3節・2.2節・2.5節・3.1節フロー図・5.1節（TR-020）の記載を `on_events` バッチ実行および `strategy_event_mask` 仕様と同期した。 |
 | Rev.1.6 | 2026-12-04 | xzyozi | `ExecutionPort` の結果として受け付ける `event_type` を、`OrderAck`（17）と `Fill`（18）だけから、応答の範囲 17〜31 に広げた（1.3節、2.2節、2.7節、2.8節、3.1節フロー図・手順5・手順7、4.1節 `ERR_PORT_FAILURE`、5.1節 TR-019・TR-020）。名前のない種別の保存・復元を TR-029・TR-030 として追加した。スナップショットの形式は変わらない（EK-DS-001 Rev.2.2）。 |
+| Rev.1.7 | 2026-12-05 | xzyozi | Issue #57（汎用コア純化）：`ExecutionPort` / `on_market_event` を `EnvironmentPort` / `on_observation` へ、`exec_state_max_bytes` を `env_state_max_bytes` へ更新し、`KernelConfig` から `price_scale_exp`・`qty_scale_exp` を削除（EK-DS-001 Rev.3.0 と同期）。 |
