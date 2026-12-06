@@ -1442,8 +1442,133 @@ impl PyDiskTraceSink {
     }
 }
 
+/// 無状態・何もしないネイティブ Rust 戦略（最大スループット測定・純フィード検証用）。
+#[pyclass(name = "NativeNoopStrategy", module = "event_kernel._core")]
+#[derive(Clone, Default)]
+pub struct PyNativeNoopStrategy;
+
+#[pymethods]
+impl PyNativeNoopStrategy {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+}
+
+/// 一定間隔でアクションを投入する汎用ネイティブ Rust 戦略（Python 境界往復ゼロ）。
+#[pyclass(name = "NativePeriodicStrategy", module = "event_kernel._core")]
+#[derive(Clone)]
+pub struct PyNativePeriodicStrategy {
+    action_kind: u16,
+    latency_ns: i64,
+    interval: u64,
+    event_type_filter: Option<u16>,
+    payload: Vec<u8>,
+    seen: u64,
+}
+
+#[pymethods]
+impl PyNativePeriodicStrategy {
+    #[new]
+    #[pyo3(signature = (action_kind=1, latency_ns=5, interval=1, event_type_filter=None, payload=None))]
+    fn new(
+        action_kind: u16,
+        latency_ns: i64,
+        interval: u64,
+        event_type_filter: Option<u16>,
+        payload: Option<Vec<u8>>,
+    ) -> PyResult<Self> {
+        if interval == 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "interval must be >= 1",
+            ));
+        }
+        if latency_ns < 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "latency_ns must be >= 0",
+            ));
+        }
+        Ok(Self {
+            action_kind,
+            latency_ns,
+            interval,
+            event_type_filter,
+            payload: payload.unwrap_or_default(),
+            seen: 0,
+        })
+    }
+}
+
+impl Strategy for PyNativePeriodicStrategy {
+    #[inline]
+    fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
+        if let Some(expected) = self.event_type_filter
+            && event.header.event_type != expected
+        {
+            return 0;
+        }
+        self.seen += 1;
+        if self.seen.is_multiple_of(self.interval) {
+            let action = Action {
+                action_kind: self.action_kind,
+                latency_ns: self.latency_ns,
+                payload: &self.payload,
+            };
+            let _ = context.submit_action(&action);
+        }
+        0
+    }
+}
+
+/// 金融ドメイン向けネイティブ Rust 移動平均クロス戦略（Python 境界往復ゼロ）。
+#[pyclass(name = "NativeSmaCrossStrategy", module = "event_kernel._core")]
+#[derive(Clone)]
+pub struct PyNativeSmaCrossStrategy {
+    inner: ek_finance::SmaCrossStrategy,
+}
+
+#[pymethods]
+impl PyNativeSmaCrossStrategy {
+    #[new]
+    #[pyo3(signature = (instrument_id=0, short_window=5, long_window=20, order_qty=1, latency_ns=5, action_kind=1))]
+    fn new(
+        instrument_id: u32,
+        short_window: usize,
+        long_window: usize,
+        order_qty: i64,
+        latency_ns: i64,
+        action_kind: u16,
+    ) -> PyResult<Self> {
+        let inner = ek_finance::SmaCrossStrategy::new(
+            instrument_id,
+            short_window,
+            long_window,
+            order_qty,
+            latency_ns,
+            action_kind,
+        )
+        .map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(
+                "invalid SmaCrossStrategy parameters (require 1 <= short_window < long_window, order_qty > 0, latency_ns >= 0)",
+            )
+        })?;
+        Ok(Self { inner })
+    }
+}
+
+enum NativeStrategy {
+    Noop,
+    Periodic(PyNativePeriodicStrategy),
+    SmaCross(ek_finance::SmaCrossStrategy),
+}
+
+enum PyStrategyKind {
+    Native(NativeStrategy),
+    PythonObj(Py<PyAny>),
+}
+
 struct PyStrategyAdapter {
-    obj: Py<PyAny>,
+    kind: PyStrategyKind,
     lease: ViewLease,
     arena_box: Rc<ArenaBufferBox>,
     exec_kind: Rc<RefCell<PyExecKind>>,
@@ -1553,6 +1678,10 @@ impl PyStrategyAdapter {
             &ViewToken,
         ) -> PyResult<(Py<PyAny>, bool)>,
     {
+        let obj = match &self.kind {
+            PyStrategyKind::PythonObj(obj) => Python::attach(|py| obj.clone_ref(py)),
+            PyStrategyKind::Native(_) => return 0,
+        };
         let mut status: StrategyStatus = 0;
         let panic_res = catch_unwind(AssertUnwindSafe(|| {
             Python::attach(|py| {
@@ -1580,7 +1709,7 @@ impl PyStrategyAdapter {
                     }
                 };
 
-                let call_res = invoke(py, &self.obj, py_ctx, &token);
+                let call_res = invoke(py, &obj, py_ctx, &token);
                 // ViewGuard を明示的に drop し、残存エクスポートを確認する。
                 drop(guard);
                 let _ = prng_ptr;
@@ -1630,24 +1759,74 @@ impl PyStrategyAdapter {
         }
         status
     }
+    fn record_native_equity_if_needed(&self, now_ns: i64, event_count: u64) -> StrategyStatus {
+        let Ok(kind) = self.exec_kind.try_borrow() else {
+            return 1;
+        };
+        match &*kind {
+            PyExecKind::Null => 0,
+            PyExecKind::Native(sim) => {
+                let (cash, pos_val) = sim.equity_snapshot();
+                self.record_equity_row(now_ns, event_count, cash, pos_val);
+                0
+            }
+            PyExecKind::PythonObj(obj) => Python::attach(|py| {
+                if !obj.bind(py).hasattr("equity_snapshot").unwrap_or(false) {
+                    self.record_equity_row(now_ns, event_count, 0, 0);
+                    return 0;
+                }
+                match obj
+                    .call_method0(py, "equity_snapshot")
+                    .and_then(|r| r.extract::<(i64, i64)>(py))
+                {
+                    Ok((cash, pos_val)) => {
+                        self.record_equity_row(now_ns, event_count, cash, pos_val);
+                        0
+                    }
+                    Err(e) => {
+                        *self.last_py_err.borrow_mut() = Some(e);
+                        1
+                    }
+                }
+            }),
+        }
+    }
 }
 
 impl Strategy for PyStrategyAdapter {
     fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
-        let header = event.header;
-        let payload_vec = event.payload.to_vec();
-        self.execute_py_callback(context, move |py, obj, py_ctx, token| {
-            let py_event = Py::new(
-                py,
-                PyEventRecordView {
-                    header,
-                    payload: payload_vec,
-                    token: token.clone(),
-                },
-            )?;
-            let ret = obj.call_method1(py, "on_event", (py_ctx, py_event))?;
-            Ok((ret, false))
-        })
+        match &mut self.kind {
+            PyStrategyKind::Native(native) => {
+                let status = match native {
+                    NativeStrategy::Noop => 0,
+                    NativeStrategy::Periodic(s) => s.on_event(context, event),
+                    NativeStrategy::SmaCross(s) => s.on_event(context, event),
+                };
+                if status == 0 {
+                    return self.record_native_equity_if_needed(
+                        context.now_ns(),
+                        context.processed_event_count(),
+                    );
+                }
+                status
+            }
+            PyStrategyKind::PythonObj(_) => {
+                let header = event.header;
+                let payload_vec = event.payload.to_vec();
+                self.execute_py_callback(context, move |py, obj, py_ctx, token| {
+                    let py_event = Py::new(
+                        py,
+                        PyEventRecordView {
+                            header,
+                            payload: payload_vec,
+                            token: token.clone(),
+                        },
+                    )?;
+                    let ret = obj.call_method1(py, "on_event", (py_ctx, py_event))?;
+                    Ok((ret, false))
+                })
+            }
+        }
     }
 
     fn on_events(
@@ -1657,8 +1836,28 @@ impl Strategy for PyStrategyAdapter {
         payloads: &[u8],
         payload_stride: usize,
     ) -> StrategyStatus {
-        let has_on_events =
-            Python::attach(|py| self.obj.bind(py).hasattr("on_events").unwrap_or(false));
+        let obj = match &self.kind {
+            PyStrategyKind::Native(_) => {
+                for (i, &hdr) in headers.iter().enumerate() {
+                    let start = i.saturating_mul(payload_stride);
+                    let end = start.saturating_add(payload_stride);
+                    let payload = payloads.get(start..end).unwrap_or(&[]);
+                    let status = self.on_event(
+                        context,
+                        EventRecord {
+                            header: hdr,
+                            payload,
+                        },
+                    );
+                    if status != 0 {
+                        return status;
+                    }
+                }
+                return 0;
+            }
+            PyStrategyKind::PythonObj(obj) => obj,
+        };
+        let has_on_events = Python::attach(|py| obj.bind(py).hasattr("on_events").unwrap_or(false));
         if !has_on_events {
             for (i, &hdr) in headers.iter().enumerate() {
                 let start = i.saturating_mul(payload_stride);
@@ -1808,8 +2007,27 @@ impl PyKernel {
             bytes: UnsafeCell::new(vec![0u8; arena_len]),
             active_exports: Cell::new(0),
         });
+        let strategy_kind = if strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativeNoopStrategy>>()
+            .is_ok()
+        {
+            PyStrategyKind::Native(NativeStrategy::Noop)
+        } else if let Ok(native) = strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativePeriodicStrategy>>()
+        {
+            PyStrategyKind::Native(NativeStrategy::Periodic(native.clone()))
+        } else if let Ok(native) = strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativeSmaCrossStrategy>>()
+        {
+            PyStrategyKind::Native(NativeStrategy::SmaCross(native.inner.clone()))
+        } else {
+            PyStrategyKind::PythonObj(strategy)
+        };
         let strat_adapter = PyStrategyAdapter {
-            obj: strategy,
+            kind: strategy_kind,
             lease: ViewLease::new(),
             arena_box,
             exec_kind,
@@ -2394,6 +2612,9 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStrategyContext>()?;
     m.add_class::<PyInMemoryEventFeed>()?;
     m.add_class::<PyNullEnvironment>()?;
+    m.add_class::<PyNativeNoopStrategy>()?;
+    m.add_class::<PyNativePeriodicStrategy>()?;
+    m.add_class::<PyNativeSmaCrossStrategy>()?;
     m.add_class::<PySimExecution>()?;
     m.add_class::<PyKernel>()?;
     m.add_class::<PyArrowResultStream>()?;

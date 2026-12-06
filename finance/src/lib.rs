@@ -8,10 +8,12 @@
 
 pub mod execution;
 pub mod payload;
+pub mod strategy;
 pub mod wrapper;
 
 pub use execution::{SimExecutionAdapter, write_standard_fill_payload};
 pub use payload::{
     Bar, BookLevel, BookUpdateView, Fill, Indicator, OrderAck, Tick, Timer, write_book_update,
 };
+pub use strategy::SmaCrossStrategy;
 pub use wrapper::{FinanceConfig, MarketKernel};
