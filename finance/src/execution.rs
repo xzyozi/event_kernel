@@ -42,6 +42,7 @@ impl SimExecutionAdapter {
 }
 
 /// `EK-DS-001` 2.4節の標準 `Fill`（`event_type = 18`）レイアウトを `out` へ書き込む。
+#[inline]
 pub fn write_standard_fill_payload(
     out: &mut [u8],
     action_id: u64,
@@ -51,25 +52,15 @@ pub fn write_standard_fill_payload(
     fill_qty: i64,
     fee: i64,
 ) {
-    out.fill(0);
-    if let Some(slot) = out.get_mut(0..8) {
-        slot.copy_from_slice(&action_id.to_le_bytes());
+    let _ = crate::payload::Fill {
+        action_id,
+        instrument_id,
+        side,
+        fill_price,
+        fill_qty,
+        fee,
     }
-    if let Some(slot) = out.get_mut(8..12) {
-        slot.copy_from_slice(&instrument_id.to_le_bytes());
-    }
-    if let Some(slot) = out.get_mut(12) {
-        *slot = side as u8;
-    }
-    if let Some(slot) = out.get_mut(16..24) {
-        slot.copy_from_slice(&fill_price.to_le_bytes());
-    }
-    if let Some(slot) = out.get_mut(24..32) {
-        slot.copy_from_slice(&fill_qty.to_le_bytes());
-    }
-    if let Some(slot) = out.get_mut(32..40) {
-        slot.copy_from_slice(&fee.to_le_bytes());
-    }
+    .encode_into(out);
 }
 
 impl EnvironmentPort for SimExecutionAdapter {

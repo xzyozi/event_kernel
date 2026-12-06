@@ -1,0 +1,17 @@
+[package]
+name = "event-kernel-finance"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Deterministic Event Kernel 向け金融ドメイン実装（標準ペイロード型・SimExecutionAdapter・MarketKernel ラッパ）"
+
+[lib]
+name = "ek_finance"
+
+[dependencies]
+event-kernel-core = { path = "../core" }
+event-kernel-adapters = { path = "../adapters", default-features = false }
+
+[dev-dependencies]
+event-kernel-adapters = { path = "../adapters", features = ["parquet"] }
