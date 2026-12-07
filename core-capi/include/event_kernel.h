@@ -11,14 +11,14 @@
 #include <stdlib.h>
 
 /**
- * C ABI メジャーバージョン。
+ * C ABI メジャーバージョン（#57 `EkKernelConfig`・`EkEnvVTable` 汎用化に伴い 1.0 へ引き上げ）。
  */
-#define EK_CAPI_ABI_MAJOR 0
+#define EK_CAPI_ABI_MAJOR 1
 
 /**
- * C ABI マイナーバージョン（#43/#44 `EkKernelConfig` / `EkStrategyVTable` 拡張）。
+ * C ABI マイナーバージョン。
  */
-#define EK_CAPI_ABI_MINOR 2
+#define EK_CAPI_ABI_MINOR 0
 
 /**
  * 既定の戦略イベント購読ビットマスク（標準種別すべて有効）。
@@ -168,21 +168,13 @@ typedef struct EkKernelConfig {
      */
     uint32_t payload_record_size;
     /**
-     * 価格小数スケール指数（0以下）。
-     */
-    int32_t price_scale_exp;
-    /**
-     * 数量小数スケール指数（0以下）。
-     */
-    int32_t qty_scale_exp;
-    /**
      * PRNG シード。
      */
     uint64_t prng_seed;
     /**
-     * `EXEC_STATE` 最大バイト数（8の倍数）。
+     * 環境状態セクション最大バイト数（8の倍数）。
      */
-    uint32_t exec_state_max_bytes;
+    uint32_t env_state_max_bytes;
     /**
      * 位置トークン最大バイト数（1以上）。
      */
@@ -281,9 +273,9 @@ typedef struct EkFeedVTable {
 } EkFeedVTable;
 
 /**
- * 約定ポート vtable（EK-IF-001 4.1.2節）。
+ * 外部環境ポート vtable（EK-IF-001 4.1.2節）。
  */
-typedef struct EkExecVTable {
+typedef struct EkEnvVTable {
     /**
      * コールバック側ユーザーデータ。
      */
@@ -297,15 +289,15 @@ typedef struct EkExecVTable {
                           uintptr_t payload_len,
                           struct EkPrng *prng);
     /**
-     * 市場イベント通知。
+     * 観測イベント通知。
      */
-    int32_t (*on_market_event)(void *user_data,
-                               const struct EkEventHeader *header,
-                               const uint8_t *payload,
-                               uintptr_t payload_len,
-                               const struct EkEventHeader *history_headers,
-                               uint32_t history_len,
-                               struct EkPrng *prng);
+    int32_t (*on_observation)(void *user_data,
+                              const struct EkEventHeader *header,
+                              const uint8_t *payload,
+                              uintptr_t payload_len,
+                              const struct EkEventHeader *history_headers,
+                              uint32_t history_len,
+                              struct EkPrng *prng);
     /**
      * 約定結果を1件取り出す。`out_has_result=0` で終了。
      */
@@ -329,7 +321,7 @@ typedef struct EkExecVTable {
      * 復元適用フェーズ用状態上書き（任意: NULL なら成功）。
      */
     int32_t (*restore_state)(void *user_data, const uint8_t *state_ptr, uintptr_t state_len);
-} EkExecVTable;
+} EkEnvVTable;
 
 /**
  * トレース出力先 vtable（EK-IF-001 4.1.2節）。
@@ -507,7 +499,7 @@ int32_t ek_prng_next_u64(struct EkPrng *prng,
 int32_t ek_kernel_create(const struct EkKernelConfig *config,
                          const struct EkFeedVTable *feeds,
                          uintptr_t feed_count,
-                         const struct EkExecVTable *exec_vtable,
+                         const struct EkEnvVTable *env_vtable,
                          const struct EkTraceVTable *trace_vtable,
                          const struct EkStrategyVTable *strategy_vtable,
                          struct EkKernelHandle **out_handle);

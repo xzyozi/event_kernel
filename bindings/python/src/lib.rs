@@ -20,7 +20,7 @@ use ek_core::{
     ERR_CAUSALITY_VIOLATION, ERR_INVALID_ARGUMENT, ERR_PANIC, ERR_POISONED, ERR_PORT_FAILURE,
     ERR_QUEUE_FULL, ERR_REENTRANT, ERR_RESULT_OVERFLOW, ERR_SEQUENCE_VIOLATION,
     ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO, ERR_SNAPSHOT_MISMATCH, ERR_SNAPSHOT_UNSUPPORTED,
-    ERR_STRATEGY_FAILURE, EventFeedPort, EventHeader, EventRecord, ExecutionPort, FeedPosition,
+    ERR_STRATEGY_FAILURE, EnvironmentPort, EventFeedPort, EventHeader, EventRecord, FeedPosition,
     HandleState, HistoryView, Kernel, KernelConfig, OK, PortError, Prng, RUN_LIMIT_REACHED,
     RUN_SNAPSHOT_REQUESTED, STEP_FINISHED, SnapshotPort, StepResult, Strategy, StrategyStatus,
     TraceHeader, TraceRecord, TraceSink, ViewLease, ViewToken, event_type,
@@ -171,10 +171,8 @@ impl PyKernelConfig {
         strategy_arena_size=0,
         action_queue_capacity=1024,
         payload_record_size=64,
-        price_scale_exp=-2,
-        qty_scale_exp=-2,
         prng_seed=0,
-        exec_state_max_bytes=1024,
+        env_state_max_bytes=1024,
         feed_token_max_bytes=4096,
         hash_interval=0,
         trace_enabled=false,
@@ -190,10 +188,8 @@ impl PyKernelConfig {
         strategy_arena_size: u64,
         action_queue_capacity: u32,
         payload_record_size: u32,
-        price_scale_exp: i32,
-        qty_scale_exp: i32,
         prng_seed: u64,
-        exec_state_max_bytes: u32,
+        env_state_max_bytes: u32,
         feed_token_max_bytes: u32,
         hash_interval: u64,
         trace_enabled: bool,
@@ -208,9 +204,7 @@ impl PyKernelConfig {
             || action_queue_capacity == 0
             || !payload_record_size.is_multiple_of(8)
             || payload_record_size < 16
-            || price_scale_exp > 0
-            || qty_scale_exp > 0
-            || !exec_state_max_bytes.is_multiple_of(8)
+            || !env_state_max_bytes.is_multiple_of(8)
             || feed_token_max_bytes == 0
             || strategy_batch_size == 0
         {
@@ -234,10 +228,8 @@ impl PyKernelConfig {
                 strategy_arena_size,
                 action_queue_capacity,
                 payload_record_size,
-                price_scale_exp,
-                qty_scale_exp,
                 prng_seed,
-                exec_state_max_bytes,
+                env_state_max_bytes,
                 feed_token_max_bytes,
                 hash_interval,
                 trace_enabled,
@@ -279,23 +271,13 @@ impl PyKernelConfig {
     }
 
     #[getter]
-    fn price_scale_exp(&self) -> i32 {
-        self.inner.price_scale_exp
-    }
-
-    #[getter]
-    fn qty_scale_exp(&self) -> i32 {
-        self.inner.qty_scale_exp
-    }
-
-    #[getter]
     fn prng_seed(&self) -> u64 {
         self.inner.prng_seed
     }
 
     #[getter]
-    fn exec_state_max_bytes(&self) -> u32 {
-        self.inner.exec_state_max_bytes
+    fn env_state_max_bytes(&self) -> u32 {
+        self.inner.env_state_max_bytes
     }
 
     #[getter]
@@ -718,49 +700,47 @@ struct ResultTables {
     tr_from: Vec<u16>,
     tr_to: Vec<u16>,
     tr_reason: Vec<u16>,
+
+    ev_ts: Vec<i64>,
+    ev_seq: Vec<u64>,
+    ev_stream_id: Vec<u32>,
+    ev_type: Vec<u16>,
+    ev_flags: Vec<u16>,
 }
 
 impl ResultTables {
+    fn record_event(&mut self, header: EventHeader) {
+        self.ev_ts.push(header.timestamp_ns);
+        self.ev_seq.push(header.sequence_id);
+        self.ev_stream_id.push(header.stream_id);
+        self.ev_type.push(header.event_type);
+        self.ev_flags.push(header.flags);
+    }
+
     fn record_fill(&mut self, header: EventHeader, payload: &[u8]) {
         self.fills_ts.push(header.timestamp_ns);
         self.fills_seq.push(header.sequence_id);
-        // ペイロード先頭に i64/u64 等があれば読み出し、不足時は0とする決定論的マッピング。
-        let action_id = payload
-            .get(0..8)
-            .and_then(|b| b.try_into().ok())
-            .map_or(header.sequence_id, u64::from_le_bytes);
-        let instrument_id = payload
-            .get(8..12)
-            .and_then(|b| b.try_into().ok())
-            .map_or(header.stream_id, u32::from_le_bytes);
-        let side = payload
-            .get(12)
-            .map_or(1i8, |&b| if b == 0 { 1 } else { b as i8 });
-        let fill_price = payload
-            .get(16..24)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        let fill_qty = payload
-            .get(24..32)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        let fee = payload
-            .get(32..40)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0, i64::from_le_bytes);
-        self.fills_action_id.push(action_id);
-        self.fills_instrument.push(instrument_id);
-        self.fills_side.push(side);
-        self.fills_price.push(fill_price);
-        self.fills_qty.push(fill_qty);
-        self.fills_fee.push(fee);
+        let fill = ek_finance::Fill::decode(payload).unwrap_or(ek_finance::Fill {
+            action_id: header.sequence_id,
+            instrument_id: header.stream_id,
+            side: 1,
+            fill_price: 0,
+            fill_qty: 0,
+            fee: 0,
+        });
+        self.fills_action_id.push(fill.action_id);
+        self.fills_instrument.push(fill.instrument_id);
+        self.fills_side.push(fill.side);
+        self.fills_price.push(fill.fill_price);
+        self.fills_qty.push(fill.fill_qty);
+        self.fills_fee.push(fill.fee);
     }
 }
 
-/// 高速ネイティブ補助フィード（V-01 計測 / 決定論テスト用、純 Python フィードと併存可能）。
-#[pyclass(name = "InMemoryMarketFeed", module = "event_kernel._core")]
+/// 高速ネイティブ汎用イベントフィード（V-01 計測 / 決定論テスト用、純 Python フィードと併存可能）。
+#[pyclass(name = "InMemoryEventFeed", module = "event_kernel._core")]
 #[derive(Clone)]
-pub struct PyInMemoryMarketFeed {
+pub struct PyInMemoryEventFeed {
     timestamps: Vec<i64>,
     stream_id: u32,
     event_type: u16,
@@ -768,7 +748,7 @@ pub struct PyInMemoryMarketFeed {
 }
 
 #[pymethods]
-impl PyInMemoryMarketFeed {
+impl PyInMemoryEventFeed {
     #[new]
     #[pyo3(signature = (timestamps, stream_id=0, event_type=1))]
     fn new(timestamps: Vec<i64>, stream_id: u32, event_type: u16) -> Self {
@@ -782,7 +762,7 @@ impl PyInMemoryMarketFeed {
 }
 
 enum PyFeedKind {
-    Native(PyInMemoryMarketFeed),
+    Native(PyInMemoryEventFeed),
     PythonObj(Py<PyAny>),
 }
 
@@ -969,26 +949,13 @@ pub struct PySimExecution {
 
 impl PySimExecution {
     fn apply_fill(&mut self, payload: &[u8]) {
-        let side = payload
-            .get(12)
-            .map_or(1i64, |&b| if b == 0 { 1 } else { i64::from(b as i8) });
-        let fill_price = payload
-            .get(16..24)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let fill_qty = payload
-            .get(24..32)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let fee = payload
-            .get(32..40)
-            .and_then(|b| b.try_into().ok())
-            .map_or(0i64, i64::from_le_bytes);
-        let signed_qty = side.saturating_mul(fill_qty);
-        let notional = signed_qty.saturating_mul(fill_price);
-        self.cash = self.cash.saturating_sub(notional).saturating_sub(fee);
+        let fill = ek_finance::Fill::decode(payload).unwrap_or_default();
+        let side = i64::from(if fill.side == 0 { 1 } else { fill.side });
+        let signed_qty = side.saturating_mul(fill.fill_qty);
+        let notional = signed_qty.saturating_mul(fill.fill_price);
+        self.cash = self.cash.saturating_sub(notional).saturating_sub(fill.fee);
         self.position_qty = self.position_qty.saturating_add(signed_qty);
-        self.last_price = fill_price;
+        self.last_price = fill.fill_price;
     }
 
     fn equity_snapshot(&self) -> (i64, i64) {
@@ -1011,7 +978,21 @@ impl PySimExecution {
     }
 }
 
+/// 無状態汎用環境ポート（アクションを受け流す既定の環境）。
+#[pyclass(name = "NullEnvironment", module = "event_kernel._core")]
+#[derive(Clone, Default)]
+pub struct PyNullEnvironment;
+
+#[pymethods]
+impl PyNullEnvironment {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+}
+
 enum PyExecKind {
+    Null,
     Native(PySimExecution),
     PythonObj(Py<PyAny>),
 }
@@ -1022,17 +1003,18 @@ struct PyExecPortAdapter {
     last_py_err: Rc<RefCell<Option<PyErr>>>,
 }
 
-impl ExecutionPort for PyExecPortAdapter {
+impl EnvironmentPort for PyExecPortAdapter {
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
         let mut kind = self
             .kind
             .try_borrow_mut()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
+            PyExecKind::Null => Ok(()),
             PyExecKind::Native(sim) => {
                 let _rnd = rng.next_u64();
                 let mut payload = vec![0u8; event.payload.len()];
-                ek_adapters::write_standard_fill_payload(
+                ek_finance::write_standard_fill_payload(
                     &mut payload,
                     event.header.sequence_id,
                     0,
@@ -1070,7 +1052,7 @@ impl ExecutionPort for PyExecPortAdapter {
         }
     }
 
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,
@@ -1081,11 +1063,17 @@ impl ExecutionPort for PyExecPortAdapter {
             .try_borrow_mut()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
+            PyExecKind::Null => Ok(()),
             PyExecKind::Native(_) => Ok(()),
             PyExecKind::PythonObj(obj) => Python::attach(|py| {
-                if !obj.bind(py).hasattr("on_market_event").unwrap_or(false) {
+                let bound = obj.bind(py);
+                let method = if bound.hasattr("on_observation").unwrap_or(false) {
+                    "on_observation"
+                } else if bound.hasattr("on_market_event").unwrap_or(false) {
+                    "on_market_event"
+                } else {
                     return Ok(());
-                }
+                };
                 let rnd = rng.next_u64();
                 let hdr = (
                     event.header.timestamp_ns,
@@ -1099,7 +1087,7 @@ impl ExecutionPort for PyExecPortAdapter {
                     ERR_PORT_FAILURE,
                     obj.call_method1(
                         py,
-                        "on_market_event",
+                        method,
                         (hdr, PyBytes::new(py, event.payload), history.len(), rnd),
                     ),
                 )
@@ -1118,6 +1106,7 @@ impl ExecutionPort for PyExecPortAdapter {
             .try_borrow_mut()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
+            PyExecKind::Null => Ok(false),
             PyExecKind::Native(sim) => {
                 let Some((hdr, pl)) = sim.pending.pop_front() else {
                     return Ok(false);
@@ -1126,9 +1115,11 @@ impl ExecutionPort for PyExecPortAdapter {
                 payload.fill(0);
                 let n = payload.len().min(pl.len());
                 payload[..n].copy_from_slice(&pl[..n]);
+                let mut tables = self.tables.borrow_mut();
+                tables.record_event(*header);
                 if hdr.event_type == event_type::FILL {
                     sim.apply_fill(payload);
-                    self.tables.borrow_mut().record_fill(hdr, payload);
+                    tables.record_fill(hdr, payload);
                 }
                 Ok(true)
             }
@@ -1154,8 +1145,10 @@ impl ExecutionPort for PyExecPortAdapter {
                 payload.fill(0);
                 let n = payload.len().min(data.len());
                 payload[..n].copy_from_slice(&data[..n]);
+                let mut tables = self.tables.borrow_mut();
+                tables.record_event(*header);
                 if ev_type == event_type::FILL {
-                    self.tables.borrow_mut().record_fill(*header, payload);
+                    tables.record_fill(*header, payload);
                 }
                 Ok(true)
             }),
@@ -1168,6 +1161,7 @@ impl ExecutionPort for PyExecPortAdapter {
             .try_borrow()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &*kind {
+            PyExecKind::Null => Ok(0),
             PyExecKind::Native(sim) => {
                 let count = sim.pending.len() as u64;
                 if out.len() < 8 {
@@ -1202,6 +1196,7 @@ impl ExecutionPort for PyExecPortAdapter {
             .try_borrow()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &*kind {
+            PyExecKind::Null => Ok(()),
             PyExecKind::Native(_) => {
                 if state.len() >= 8 {
                     Ok(())
@@ -1229,6 +1224,7 @@ impl ExecutionPort for PyExecPortAdapter {
             .try_borrow_mut()
             .map_err(|_| PortError(ERR_REENTRANT))?;
         match &mut *kind {
+            PyExecKind::Null => Ok(()),
             PyExecKind::Native(sim) => {
                 if state.len() < 8 {
                     return Err(PortError(ERR_PORT_FAILURE));
@@ -1446,8 +1442,133 @@ impl PyDiskTraceSink {
     }
 }
 
+/// 無状態・何もしないネイティブ Rust 戦略（最大スループット測定・純フィード検証用）。
+#[pyclass(name = "NativeNoopStrategy", module = "event_kernel._core")]
+#[derive(Clone, Default)]
+pub struct PyNativeNoopStrategy;
+
+#[pymethods]
+impl PyNativeNoopStrategy {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+}
+
+/// 一定間隔でアクションを投入する汎用ネイティブ Rust 戦略（Python 境界往復ゼロ）。
+#[pyclass(name = "NativePeriodicStrategy", module = "event_kernel._core")]
+#[derive(Clone)]
+pub struct PyNativePeriodicStrategy {
+    action_kind: u16,
+    latency_ns: i64,
+    interval: u64,
+    event_type_filter: Option<u16>,
+    payload: Vec<u8>,
+    seen: u64,
+}
+
+#[pymethods]
+impl PyNativePeriodicStrategy {
+    #[new]
+    #[pyo3(signature = (action_kind=1, latency_ns=5, interval=1, event_type_filter=None, payload=None))]
+    fn new(
+        action_kind: u16,
+        latency_ns: i64,
+        interval: u64,
+        event_type_filter: Option<u16>,
+        payload: Option<Vec<u8>>,
+    ) -> PyResult<Self> {
+        if interval == 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "interval must be >= 1",
+            ));
+        }
+        if latency_ns < 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "latency_ns must be >= 0",
+            ));
+        }
+        Ok(Self {
+            action_kind,
+            latency_ns,
+            interval,
+            event_type_filter,
+            payload: payload.unwrap_or_default(),
+            seen: 0,
+        })
+    }
+}
+
+impl Strategy for PyNativePeriodicStrategy {
+    #[inline]
+    fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
+        if let Some(expected) = self.event_type_filter
+            && event.header.event_type != expected
+        {
+            return 0;
+        }
+        self.seen += 1;
+        if self.seen.is_multiple_of(self.interval) {
+            let action = Action {
+                action_kind: self.action_kind,
+                latency_ns: self.latency_ns,
+                payload: &self.payload,
+            };
+            let _ = context.submit_action(&action);
+        }
+        0
+    }
+}
+
+/// 金融ドメイン向けネイティブ Rust 移動平均クロス戦略（Python 境界往復ゼロ）。
+#[pyclass(name = "NativeSmaCrossStrategy", module = "event_kernel._core")]
+#[derive(Clone)]
+pub struct PyNativeSmaCrossStrategy {
+    inner: ek_finance::SmaCrossStrategy,
+}
+
+#[pymethods]
+impl PyNativeSmaCrossStrategy {
+    #[new]
+    #[pyo3(signature = (instrument_id=0, short_window=5, long_window=20, order_qty=1, latency_ns=5, action_kind=1))]
+    fn new(
+        instrument_id: u32,
+        short_window: usize,
+        long_window: usize,
+        order_qty: i64,
+        latency_ns: i64,
+        action_kind: u16,
+    ) -> PyResult<Self> {
+        let inner = ek_finance::SmaCrossStrategy::new(
+            instrument_id,
+            short_window,
+            long_window,
+            order_qty,
+            latency_ns,
+            action_kind,
+        )
+        .map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(
+                "invalid SmaCrossStrategy parameters (require 1 <= short_window < long_window, order_qty > 0, latency_ns >= 0)",
+            )
+        })?;
+        Ok(Self { inner })
+    }
+}
+
+enum NativeStrategy {
+    Noop,
+    Periodic(PyNativePeriodicStrategy),
+    SmaCross(ek_finance::SmaCrossStrategy),
+}
+
+enum PyStrategyKind {
+    Native(NativeStrategy),
+    PythonObj(Py<PyAny>),
+}
+
 struct PyStrategyAdapter {
-    obj: Py<PyAny>,
+    kind: PyStrategyKind,
     lease: ViewLease,
     arena_box: Rc<ArenaBufferBox>,
     exec_kind: Rc<RefCell<PyExecKind>>,
@@ -1487,6 +1608,7 @@ impl PyStrategyAdapter {
             .try_borrow()
             .map_err(|_| ReentrantError::new_err("Execution port reentrant borrow"))?;
         match &*kind {
+            PyExecKind::Null => Ok((0, 0)),
             PyExecKind::Native(sim) => Ok(sim.equity_snapshot()),
             PyExecKind::PythonObj(obj) => {
                 if !obj.bind(py).hasattr("equity_snapshot").unwrap_or(false) {
@@ -1556,6 +1678,10 @@ impl PyStrategyAdapter {
             &ViewToken,
         ) -> PyResult<(Py<PyAny>, bool)>,
     {
+        let obj = match &self.kind {
+            PyStrategyKind::PythonObj(obj) => Python::attach(|py| obj.clone_ref(py)),
+            PyStrategyKind::Native(_) => return 0,
+        };
         let mut status: StrategyStatus = 0;
         let panic_res = catch_unwind(AssertUnwindSafe(|| {
             Python::attach(|py| {
@@ -1583,7 +1709,7 @@ impl PyStrategyAdapter {
                     }
                 };
 
-                let call_res = invoke(py, &self.obj, py_ctx, &token);
+                let call_res = invoke(py, &obj, py_ctx, &token);
                 // ViewGuard を明示的に drop し、残存エクスポートを確認する。
                 drop(guard);
                 let _ = prng_ptr;
@@ -1633,24 +1759,74 @@ impl PyStrategyAdapter {
         }
         status
     }
+    fn record_native_equity_if_needed(&self, now_ns: i64, event_count: u64) -> StrategyStatus {
+        let Ok(kind) = self.exec_kind.try_borrow() else {
+            return 1;
+        };
+        match &*kind {
+            PyExecKind::Null => 0,
+            PyExecKind::Native(sim) => {
+                let (cash, pos_val) = sim.equity_snapshot();
+                self.record_equity_row(now_ns, event_count, cash, pos_val);
+                0
+            }
+            PyExecKind::PythonObj(obj) => Python::attach(|py| {
+                if !obj.bind(py).hasattr("equity_snapshot").unwrap_or(false) {
+                    self.record_equity_row(now_ns, event_count, 0, 0);
+                    return 0;
+                }
+                match obj
+                    .call_method0(py, "equity_snapshot")
+                    .and_then(|r| r.extract::<(i64, i64)>(py))
+                {
+                    Ok((cash, pos_val)) => {
+                        self.record_equity_row(now_ns, event_count, cash, pos_val);
+                        0
+                    }
+                    Err(e) => {
+                        *self.last_py_err.borrow_mut() = Some(e);
+                        1
+                    }
+                }
+            }),
+        }
+    }
 }
 
 impl Strategy for PyStrategyAdapter {
     fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
-        let header = event.header;
-        let payload_vec = event.payload.to_vec();
-        self.execute_py_callback(context, move |py, obj, py_ctx, token| {
-            let py_event = Py::new(
-                py,
-                PyEventRecordView {
-                    header,
-                    payload: payload_vec,
-                    token: token.clone(),
-                },
-            )?;
-            let ret = obj.call_method1(py, "on_event", (py_ctx, py_event))?;
-            Ok((ret, false))
-        })
+        match &mut self.kind {
+            PyStrategyKind::Native(native) => {
+                let status = match native {
+                    NativeStrategy::Noop => 0,
+                    NativeStrategy::Periodic(s) => s.on_event(context, event),
+                    NativeStrategy::SmaCross(s) => s.on_event(context, event),
+                };
+                if status == 0 {
+                    return self.record_native_equity_if_needed(
+                        context.now_ns(),
+                        context.processed_event_count(),
+                    );
+                }
+                status
+            }
+            PyStrategyKind::PythonObj(_) => {
+                let header = event.header;
+                let payload_vec = event.payload.to_vec();
+                self.execute_py_callback(context, move |py, obj, py_ctx, token| {
+                    let py_event = Py::new(
+                        py,
+                        PyEventRecordView {
+                            header,
+                            payload: payload_vec,
+                            token: token.clone(),
+                        },
+                    )?;
+                    let ret = obj.call_method1(py, "on_event", (py_ctx, py_event))?;
+                    Ok((ret, false))
+                })
+            }
+        }
     }
 
     fn on_events(
@@ -1660,8 +1836,28 @@ impl Strategy for PyStrategyAdapter {
         payloads: &[u8],
         payload_stride: usize,
     ) -> StrategyStatus {
-        let has_on_events =
-            Python::attach(|py| self.obj.bind(py).hasattr("on_events").unwrap_or(false));
+        let obj = match &self.kind {
+            PyStrategyKind::Native(_) => {
+                for (i, &hdr) in headers.iter().enumerate() {
+                    let start = i.saturating_mul(payload_stride);
+                    let end = start.saturating_add(payload_stride);
+                    let payload = payloads.get(start..end).unwrap_or(&[]);
+                    let status = self.on_event(
+                        context,
+                        EventRecord {
+                            header: hdr,
+                            payload,
+                        },
+                    );
+                    if status != 0 {
+                        return status;
+                    }
+                }
+                return 0;
+            }
+            PyStrategyKind::PythonObj(obj) => obj,
+        };
+        let has_on_events = Python::attach(|py| obj.bind(py).hasattr("on_events").unwrap_or(false));
         if !has_on_events {
             for (i, &hdr) in headers.iter().enumerate() {
                 let start = i.saturating_mul(payload_stride);
@@ -1753,21 +1949,24 @@ impl PyKernel {
 #[pymethods]
 impl PyKernel {
     #[new]
-    #[pyo3(signature = (config, feeds, execution, strategy, trace_sink=None))]
+    #[pyo3(signature = (config, feeds, execution=None, strategy=None, trace_sink=None))]
     fn new(
         py: Python<'_>,
         config: PyKernelConfig,
         feeds: &Bound<'_, PySequence>,
-        execution: Py<PyAny>,
-        strategy: Py<PyAny>,
+        execution: Option<Py<PyAny>>,
+        strategy: Option<Py<PyAny>>,
         trace_sink: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
+        let strategy = strategy.ok_or_else(|| {
+            pyo3::exceptions::PyTypeError::new_err("Kernel() missing required argument: 'strategy'")
+        })?;
         let last_py_err = Rc::new(RefCell::new(None));
         let leaked_buffer = Rc::new(Cell::new(false));
         let mut feed_adapters = Vec::with_capacity(feeds.len()?);
         for i in 0..feeds.len()? {
             let item = feeds.get_item(i)?;
-            if let Ok(native) = item.extract::<PyRef<'_, PyInMemoryMarketFeed>>() {
+            if let Ok(native) = item.extract::<PyRef<'_, PyInMemoryEventFeed>>() {
                 feed_adapters.push(PyFeedPortAdapter {
                     kind: PyFeedKind::Native(native.clone()),
                     last_py_err: Rc::clone(&last_py_err),
@@ -1780,12 +1979,23 @@ impl PyKernel {
             }
         }
         let tables = Rc::new(RefCell::new(ResultTables::default()));
-        let exec_kind_val =
-            if let Ok(native) = execution.bind(py).extract::<PyRef<'_, PySimExecution>>() {
-                PyExecKind::Native(native.clone())
-            } else {
-                PyExecKind::PythonObj(execution)
-            };
+        let exec_kind_val = match execution {
+            None => PyExecKind::Null,
+            Some(exec_obj) => {
+                if exec_obj
+                    .bind(py)
+                    .extract::<PyRef<'_, PyNullEnvironment>>()
+                    .is_ok()
+                {
+                    PyExecKind::Null
+                } else if let Ok(native) = exec_obj.bind(py).extract::<PyRef<'_, PySimExecution>>()
+                {
+                    PyExecKind::Native(native.clone())
+                } else {
+                    PyExecKind::PythonObj(exec_obj)
+                }
+            }
+        };
         let exec_kind = Rc::new(RefCell::new(exec_kind_val));
         let exec_adapter = PyExecPortAdapter {
             kind: Rc::clone(&exec_kind),
@@ -1797,8 +2007,27 @@ impl PyKernel {
             bytes: UnsafeCell::new(vec![0u8; arena_len]),
             active_exports: Cell::new(0),
         });
+        let strategy_kind = if strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativeNoopStrategy>>()
+            .is_ok()
+        {
+            PyStrategyKind::Native(NativeStrategy::Noop)
+        } else if let Ok(native) = strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativePeriodicStrategy>>()
+        {
+            PyStrategyKind::Native(NativeStrategy::Periodic(native.clone()))
+        } else if let Ok(native) = strategy
+            .bind(py)
+            .extract::<PyRef<'_, PyNativeSmaCrossStrategy>>()
+        {
+            PyStrategyKind::Native(NativeStrategy::SmaCross(native.inner.clone()))
+        } else {
+            PyStrategyKind::PythonObj(strategy)
+        };
         let strat_adapter = PyStrategyAdapter {
-            obj: strategy,
+            kind: strategy_kind,
             lease: ViewLease::new(),
             arena_box,
             exec_kind,
@@ -2057,6 +2286,43 @@ impl PyKernel {
         }
     }
 
+    fn export_events(&self) -> PyResult<PyArrowResultStream> {
+        let k = self.kernel_ref()?;
+        if k.state() == HandleState::Running {
+            return Err(ReentrantError::new_err("Cannot export while Running"));
+        }
+        let t = self.tables.borrow();
+        let rows = t.ev_ts.len();
+        let cols = vec![
+            ArrowColumn {
+                name: "timestamp_ns",
+                format: "l",
+                buffer: ArrowColumnData::I64(t.ev_ts.clone()),
+            },
+            ArrowColumn {
+                name: "sequence_id",
+                format: "L",
+                buffer: ArrowColumnData::U64(t.ev_seq.clone()),
+            },
+            ArrowColumn {
+                name: "stream_id",
+                format: "I",
+                buffer: ArrowColumnData::U32(t.ev_stream_id.clone()),
+            },
+            ArrowColumn {
+                name: "event_type",
+                format: "S",
+                buffer: ArrowColumnData::U16(t.ev_type.clone()),
+            },
+            ArrowColumn {
+                name: "flags",
+                format: "S",
+                buffer: ArrowColumnData::U16(t.ev_flags.clone()),
+            },
+        ];
+        Ok(PyArrowResultStream::from_columns("events", rows, cols))
+    }
+
     fn export_fills(&self) -> PyResult<PyArrowResultStream> {
         let k = self.kernel_ref()?;
         if k.state() == HandleState::Running {
@@ -2233,6 +2499,102 @@ impl PyKernel {
     }
 }
 
+#[pyfunction]
+fn encode_tick_payload<'py>(
+    py: Python<'py>,
+    instrument_id: u32,
+    side: i8,
+    price: i64,
+    qty: i64,
+) -> Bound<'py, PyBytes> {
+    let mut buf = [0u8; 64];
+    ek_finance::Tick {
+        instrument_id,
+        side,
+        price,
+        qty,
+    }
+    .encode_into(&mut buf);
+    PyBytes::new(py, &buf)
+}
+
+#[pyfunction]
+fn decode_tick_payload(payload: &[u8]) -> PyResult<(u32, i8, i64, i64)> {
+    let t = ek_finance::Tick::decode(payload).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err("Tick payload must be at least 24 bytes")
+    })?;
+    Ok((t.instrument_id, t.side, t.price, t.qty))
+}
+
+#[pyfunction]
+fn encode_bar_payload<'py>(
+    py: Python<'py>,
+    instrument_id: u32,
+    open: i64,
+    high: i64,
+    low: i64,
+    close: i64,
+    volume: i64,
+) -> Bound<'py, PyBytes> {
+    let mut buf = [0u8; 64];
+    ek_finance::Bar {
+        instrument_id,
+        open,
+        high,
+        low,
+        close,
+        volume,
+    }
+    .encode_into(&mut buf);
+    PyBytes::new(py, &buf)
+}
+
+#[pyfunction]
+fn decode_bar_payload(payload: &[u8]) -> PyResult<(u32, i64, i64, i64, i64, i64)> {
+    let b = ek_finance::Bar::decode(payload).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err("Bar payload must be at least 48 bytes")
+    })?;
+    Ok((b.instrument_id, b.open, b.high, b.low, b.close, b.volume))
+}
+
+#[pyfunction]
+fn encode_fill_payload<'py>(
+    py: Python<'py>,
+    action_id: u64,
+    instrument_id: u32,
+    side: i8,
+    fill_price: i64,
+    fill_qty: i64,
+    fee: i64,
+) -> Bound<'py, PyBytes> {
+    let mut buf = [0u8; 64];
+    ek_finance::Fill {
+        action_id,
+        instrument_id,
+        side,
+        fill_price,
+        fill_qty,
+        fee,
+    }
+    .encode_into(&mut buf);
+    PyBytes::new(py, &buf)
+}
+
+#[pyfunction]
+fn decode_fill_payload(payload: &[u8]) -> PyResult<(u64, u32, i8, i64, i64, i64)> {
+    let f = ek_finance::Fill::decode(payload).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err("Fill payload must be at least 40 bytes")
+    })?;
+    Ok((
+        f.action_id,
+        f.instrument_id,
+        f.side,
+        f.fill_price,
+        f.fill_qty,
+        f.fee,
+    ))
+}
+
 #[pymodule]
 fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("OK", OK)?;
@@ -2248,12 +2610,23 @@ fn _core(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyHistoryView>()?;
     m.add_class::<PyStrategyArenaView>()?;
     m.add_class::<PyStrategyContext>()?;
-    m.add_class::<PyInMemoryMarketFeed>()?;
+    m.add_class::<PyInMemoryEventFeed>()?;
+    m.add_class::<PyNullEnvironment>()?;
+    m.add_class::<PyNativeNoopStrategy>()?;
+    m.add_class::<PyNativePeriodicStrategy>()?;
+    m.add_class::<PyNativeSmaCrossStrategy>()?;
     m.add_class::<PySimExecution>()?;
     m.add_class::<PyKernel>()?;
     m.add_class::<PyArrowResultStream>()?;
     m.add_class::<PyDiskSnapshotPort>()?;
     m.add_class::<PyDiskTraceSink>()?;
+
+    m.add_function(wrap_pyfunction!(encode_tick_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_tick_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_bar_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_bar_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(encode_fill_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_fill_payload, m)?)?;
 
     m.add("KernelError", py.get_type::<KernelError>())?;
     m.add("KernelFatalError", py.get_type::<KernelFatalError>())?;

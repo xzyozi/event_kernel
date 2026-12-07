@@ -70,14 +70,14 @@ impl<F: EventFeedPort + ?Sized> EventFeedPort for Box<F> {
     }
 }
 
-/// 約定判定（F-009）。
-pub trait ExecutionPort {
+/// 外部環境（F-009、約定・シミュレーション等の応答生成ポート）。
+pub trait EnvironmentPort {
     /// `ActionArrival` を配送するときに呼ばれる。
     fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError>;
 
-    /// 市場イベントを配送するときに、履歴への追加と戦略への通知より前に呼ばれる。
+    /// 観測イベントを配送するときに、履歴への追加と戦略への通知より前に呼ばれる。
     /// `history` は、今のイベントを含まない。
-    fn on_market_event(
+    fn on_observation(
         &mut self,
         event: EventRecord<'_>,
         history: HistoryView<'_>,
@@ -85,6 +85,7 @@ pub trait ExecutionPort {
     ) -> Result<(), PortError>;
 
     /// 積まれた結果を、生成した順に1件ずつ返す。結果がなければ `Ok(false)`。
+    /// 結果の `event_type` は応答（17〜31）でなければならない（範囲外は `ERR_PORT_FAILURE`）。
     fn poll_result(
         &mut self,
         header: &mut EventHeader,
@@ -176,7 +177,7 @@ pub type StrategyStatus = u32;
 
 /// 戦略（F-010）。
 pub trait Strategy {
-    /// 市場イベント、`OrderAck`、`Fill` のたびに呼ばれる。
+    /// 観測イベント（市場イベント）と応答イベント（`OrderAck`、`Fill` を含む）のたびに呼ばれる。
     fn on_event(&mut self, context: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus;
 
     /// 通常実行のバッチ経路（`strategy_batch_size >= 2`、#43）で呼ばれる。

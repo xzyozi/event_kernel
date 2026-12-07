@@ -2,14 +2,15 @@
 
 決定論的リプレイと先読みバイアス（Look-ahead Bias）の構造的排除を両立させる、イベント駆動カーネル基盤です。
 
-- **リリース**: `v0.2.0`（標準ペイロード配置、通常実行のハイブリッドバッチ、通知購読マスク、スナップショット形式 v2.0。`v0.1.x` のスナップショットは読み込めません）
+- **リリース**: `v3.0.0`（汎用カーネル基盤と `finance/` クレート・`event_kernel.finance` ラッパの分離、C ABI `1.0`、ネイティブ Rust 戦略、スナップショット形式 v3.0。`v0.1.x` / `v0.2.x` のスナップショットは読み込めません）
 - **言語構成**: Rust コア（`core/`、`#![no_std]` + `#![forbid(unsafe_code)]` + 初期化時のみ `alloc`）、C ABI（`core-capi/`）、外部ポートアダプタ（`adapters/`）、Python ホスト連携（`bindings/python/`、PyO3 + Arrow PyCapsule）
 
 ## リポジトリ構成
 
 - `core/` (`event-kernel-core` / `ek_core`): カーネル本体（イベントループ、K-way マージ、履歴リングバッファ、アクションキュー、Xoshiro256++ PRNG、XXH3-64 / SHA-256 トレース、スナップショット保存・復元、`ViewLease`/`ViewGuard`）とテスト・ベンチマーク
 - `core-capi/` (`event-kernel-capi` / `ek_capi`): `cbindgen` 生成 C ヘッダ（`core-capi/include/event_kernel.h`）付き C ABI 境界層
-- `adapters/` (`event-kernel-adapters` / `ek_adapters`): Parquet / CSV / バイナリ / メモリフィード、原子ディスクスナップショット保存（`.eksnap`）、トレース永続化（`.ektrace`）、シミュレーション約定アダプタ
+- `adapters/` (`event-kernel-adapters` / `ek_adapters`): 汎用アダプタ（Parquet〔`parquet` feature〕 / CSV / バイナリ / メモリフィード、原子ディスクスナップショット保存（`.eksnap`）、トレース永続化（`.ektrace`）、`NullEnvironment`）
+- `finance/` (`event-kernel-finance` / `ek_finance`): 金融ドメイン実装（`EK-DS-001` 2.4節の標準ペイロード型・ゼロアロケーション Codec/`BookUpdateView`、`SimExecutionAdapter`、静的ディスパッチ維持の `MarketKernel` / `FinanceConfig` ラッパ）
 - `bindings/python/` (`event_kernel._core`): PyO3 拡張、`StrategyContext` / ビュー寿命管理、Arrow PyCapsule（`__arrow_c_stream__`）、契約テスト
 - `docs/`: 要件定義、ADR、基本/詳細/データ構造/IF 設計書、環境仕様・構築手順書、テスト計画・結果報告書（SSOT 運用は [docs/README.md](docs/README.md) を参照）
 - `.github/`: Rust / FFI（Ubuntu/Windows）/ Benchmark / Miri / Security Audit / Python / ドキュメント / Mermaid CI ワークフローと検証スクリプト
@@ -36,18 +37,24 @@
 ```toml
 [dependencies]
 event-kernel-core = { path = "external/event_kernel/core" }
-# 既製のフィード・約定・永続化実装を使う場合（std 環境）
+# 既製の汎用フィード・永続化実装を使う場合（Parquet 利用時は features = ["parquet"] を指定）
 event-kernel-adapters = { path = "external/event_kernel/adapters" }
+# 金融ドメインの標準ペイロード型・SimExecutionAdapter・MarketKernel ラッパを使う場合
+event-kernel-finance = { path = "external/event_kernel/finance" }
 ```
 
-### 提供方針（`core/` は trait のみ、既製実装は `adapters/`）
+### 提供方針（`core/` は trait のみ、汎用実装は `adapters/`、金融実装は `finance/`）
 
-- **`core/` (`ek_core`, `#![no_std]`)**: 既製のフィード・約定実装は持たず、入出力は trait（ポート）のみで受け取ります。最小の `no_std` / `#![forbid(unsafe_code)]` 境界を保つための方針です（詳細は [EK-DD-001](docs/design/EK-DD-001_カーネルコア詳細設計書.md) 2.7 節、2.8 節と `core/src/ports.rs`）。
-- **`adapters/` (`ek_adapters`, `std` / `#![forbid(unsafe_code)]`)**: 「呼び出しだけ」で利用できる既製実装を提供します。`Strategy` だけを自前で実装し、以下の既製型と組み合わせて `Kernel::create` / `create_multi` / `create_with_trace` / `create_multi_with_trace` へ渡せます。
-  - **フィード（`EventFeedPort`）**: `VecFeedAdapter`（インメモリ、既定で `seekable: true`）、`CsvFeed`、`BinarySoaFeed`、`ParquetFeed`
-  - **約定（`ExecutionPort`）**: `SimExecutionAdapter`（決定論遅延・状態保存/復元対応）
+- **`core/` (`ek_core`, `#![no_std]`)**: 既製のフィード・環境実装は持たず、入出力は trait（ポート）のみで受け取ります。最小の `no_std` / `#![forbid(unsafe_code)]` 境界を保つための方針です（詳細は [EK-DD-001](docs/design/EK-DD-001_カーネルコア詳細設計書.md) 2.7 節、2.8 節と `core/src/ports.rs`）。
+- **`adapters/` (`ek_adapters`, `std` / `#![forbid(unsafe_code)]`)**: 汎用的な外部ポート実装を提供します（金融ドメイン知識を含みません）。
+  - **フィード（`EventFeedPort`）**: `VecFeedAdapter`（インメモリ、既定で `seekable: true`）、`CsvFeed`、`BinarySoaFeed`、`ParquetFeed`（`parquet` feature、明示オプトイン）
+  - **環境（`EnvironmentPort`）**: `NullEnvironment`（無状態・応答なし）
   - **永続化（`SnapshotPort` / `TraceSink`）**: `MemorySnapshotStore`、`DiskSnapshotStore`（原子書き込み）、`DiskTraceSink`、`TraceLogReader`
-  - **注意（`NFR-02`・依存関係）**: `SimExecutionAdapter` は汎用 `std` 実装であり `on_arrival` 内で `Vec` / `VecDeque` を確保するため、ホットパス動的確保ゼロ（`NFR-02`）が必須の用途では `core/` のポート trait を自前で実装してください。また現行の `adapters/Cargo.toml` は `parquet` を必須依存に含みます。
+- **`finance/` (`ek_finance`, `std` / `#![forbid(unsafe_code)]`)**: 金融ドメイン向けの既製実装・ラッパを提供します。
+  - **標準ペイロード型・Codec**: `Tick` / `Bar` / `BookUpdateView` / `Indicator` / `Timer` / `OrderAck` / `Fill`（`#[inline]` かつゼロアロケーション）
+  - **約定環境（`EnvironmentPort`）**: `SimExecutionAdapter`（決定論遅延・状態保存/復元対応）
+  - **上位ラッパ**: `FinanceConfig` / `MarketKernel`（具象型ジェネリクスによる静的ディスパッチ維持）
+  - **注意（`NFR-02`）**: `SimExecutionAdapter` は汎用 `std` 実装であり `on_arrival` 内で `Vec` / `VecDeque` を確保するため、ホットパス動的確保ゼロ（`NFR-02`）が必須の用途では `core/` のポート trait を自前で実装してください。また `adapters/Cargo.toml` の `parquet` 依存は明示オプトイン（`default = []`）です。
 
 ### `core/` のポート実装範囲（自前実装する場合）
 

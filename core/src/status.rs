@@ -31,7 +31,7 @@ pub const ERR_SNAPSHOT_INVALID: i32 = -9;
 pub const ERR_SNAPSHOT_MISMATCH: i32 = -10;
 /// ポートの操作が失敗した。
 pub const ERR_PORT_FAILURE: i32 = -11;
-/// `ExecutionPort` の結果がアクションキューに入らない。
+/// `EnvironmentPort` の結果がアクションキューに入らない。
 pub const ERR_RESULT_OVERFLOW: i32 = -12;
 /// 戦略が1以上を返した。
 pub const ERR_STRATEGY_FAILURE: i32 = -13;

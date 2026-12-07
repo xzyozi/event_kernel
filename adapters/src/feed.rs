@@ -3,15 +3,23 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
+#[cfg(feature = "parquet")]
 use std::sync::Arc;
 
 use ek_core::{ERR_PORT_FAILURE, EventFeedPort, EventHeader, FeedPosition, PortError};
+#[cfg(feature = "parquet")]
 use parquet::column::writer::ColumnWriter;
+#[cfg(feature = "parquet")]
 use parquet::data_type::ByteArray;
+#[cfg(feature = "parquet")]
 use parquet::file::properties::WriterProperties;
+#[cfg(feature = "parquet")]
 use parquet::file::reader::{FileReader, SerializedFileReader};
+#[cfg(feature = "parquet")]
 use parquet::file::writer::SerializedFileWriter;
+#[cfg(feature = "parquet")]
 use parquet::record::RowAccessor;
+#[cfg(feature = "parquet")]
 use parquet::schema::parser::parse_message_type;
 
 const BINARY_FEED_MAGIC: [u8; 4] = *b"EKEV";
@@ -297,6 +305,7 @@ impl EventFeedPort for BinarySoaFeed {
     }
 }
 
+#[cfg(feature = "parquet")]
 const PARQUET_EVENT_SCHEMA: &str = "
 message event_kernel_input {
   REQUIRED INT64 timestamp_ns;
@@ -308,6 +317,7 @@ message event_kernel_input {
 }
 ";
 
+#[cfg(feature = "parquet")]
 const PARQUET_EXPECTED_COLUMNS: [&str; 6] = [
     "timestamp_ns",
     "sequence_id",
@@ -318,6 +328,7 @@ const PARQUET_EXPECTED_COLUMNS: [&str; 6] = [
 ];
 
 /// Apache Parquet イベントファイルを書き出す（`ParquetFeed` と同一スキーマ）。
+#[cfg(feature = "parquet")]
 pub fn write_parquet_events(
     path: impl AsRef<Path>,
     records: &[EventInputRecord],
@@ -386,9 +397,11 @@ pub fn write_parquet_events(
 }
 
 /// Apache Parquet 形式フィード（seekable `EventFeedPort` 実装）。
+#[cfg(feature = "parquet")]
 #[derive(Clone, Debug)]
 pub struct ParquetFeed(SeekableCursorFeed);
 
+#[cfg(feature = "parquet")]
 impl ParquetFeed {
     /// Parquet ファイルを読み込み、`EventFeedPort` として開く。
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, i32> {
@@ -457,6 +470,7 @@ impl ParquetFeed {
     }
 }
 
+#[cfg(feature = "parquet")]
 impl EventFeedPort for ParquetFeed {
     fn peek_next_timestamp(&mut self) -> Result<Option<i64>, PortError> {
         self.0.peek_next_timestamp()

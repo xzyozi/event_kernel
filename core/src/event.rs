@@ -51,10 +51,24 @@ pub mod event_type {
     /// 約定結果。
     pub const FILL: u16 = 18;
 
-    /// 市場イベント（1〜15）かどうか。
+    /// 観測イベント（1〜15）かどうか。
+    /// 1〜5 以外（6〜15）も観測イベントであり、ペイロードの意味は利用側が定める。
+    #[inline]
+    pub const fn is_observation(event_type: u16) -> bool {
+        matches!(event_type, 1..=15)
+    }
+
+    /// 市場イベント（1〜15）かどうか。`is_observation` と同じ判定（後方互換別名）。
     #[inline]
     pub const fn is_market(event_type: u16) -> bool {
-        matches!(event_type, 1..=15)
+        is_observation(event_type)
+    }
+
+    /// 応答イベント（17〜31）かどうか。`EnvironmentPort` が返す結果の種別範囲。
+    /// `OrderAck`（17）と `Fill`（18）を含み、19〜31 は名前を持たず、意味は利用側が定める。
+    #[inline]
+    pub const fn is_response(event_type: u16) -> bool {
+        matches!(event_type, 17..=31)
     }
 }
 
@@ -71,9 +85,7 @@ pub const fn event_type_bit(ev_type: u16) -> u32 {
 /// 指定した `strategy_event_mask` の下で戦略コールバックに通知するイベントか判定する（#44）。
 #[inline]
 pub const fn should_notify_strategy(mask: u32, ev_type: u16) -> bool {
-    let eligible = event_type::is_market(ev_type)
-        || ev_type == event_type::ORDER_ACK
-        || ev_type == event_type::FILL;
+    let eligible = event_type::is_observation(ev_type) || event_type::is_response(ev_type);
     eligible && ((mask & event_type_bit(ev_type)) != 0)
 }
 

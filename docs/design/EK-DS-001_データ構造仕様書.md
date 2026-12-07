@@ -5,9 +5,9 @@ document_number: "EK-DS-001"
 document_role: "normative"
 ssot_scope: "persistent_data"
 status: "approved"
-version: "2.0"
+version: "3.0"
 created_at: "2026-11-25"
-updated_at: "2026-12-03"
+updated_at: "2026-12-05"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "イベントヘッダ、スナップショットのバイナリ形式、トレースログの保存形式、状態ハッシュの対象範囲、永続化の原子書き込み契約を定義するため"
@@ -104,10 +104,8 @@ erDiagram
         int strategy_arena_size
         int action_queue_capacity
         int payload_record_size
-        int price_scale_exp
-        int qty_scale_exp
         int prng_algorithm
-        int exec_state_max_bytes
+        int env_state_max_bytes
         int feed_token_max_bytes
         int strategy_event_mask
         int strategy_batch_size
@@ -190,15 +188,15 @@ erDiagram
 | `payload`  |     32     | `u8[payload_record_size]` |  必須  |  不可  | 0 で埋める   | `event_type` ごとの固定長レコード。`payload_record_size` は16以上の8の倍数 |
 
 - レコードのサイズは、`32 + payload_record_size` バイトで、すべて同じである。
-- 価格と数量は、`i64` の固定小数点数で表す。小数点の位置は、`price_scale_exp` と `qty_scale_exp`（10の負のべき乗の指数）で決める（NFR-04）。
-- `event_type` ごとの標準ペイロード配置は 2.4節で定義する。`core` 自体は市場イベントのペイロード内容を検証しない不透明バイト列として扱い、標準配置の解釈はアダプタ／境界層と文書契約（末尾または拡張予約域での利用側独自メタデータ付与を含む）とする（4.2節）。
+- 金融標準配置（2.4節）における価格と数量は、`i64` の固定小数点数で表す。スケール指数（`price_scale_exp` 等）は金融アダプタ・ドメイン層の解釈規約（NFR-04）とし、`core` 本体のスナップショット `CONFIG_SECTION` には含めない（`v3.0`）。
+- `event_type` ごとの標準ペイロード配置は 2.4節で定義する。`core` 自体は観測（市場）イベントのペイロード内容を検証しない不透明バイト列として扱い、標準配置の解釈はアダプタ／境界層と文書契約（末尾または拡張予約域での利用側独自メタデータ付与を含む）とする（4.2節）。
 
 #### SNAPSHOT_HEADER（64バイト、ファイルの先頭）
 
 | フィールド      | オフセット | データ型 | 必須性 | NULL可 | デフォルト値    | 許容値・制約                                     | 互換性・移行メモ                                 |
 | :-------------- | :--------: | :------- | :----: | :----: | :-------------- | :----------------------------------------------- | :----------------------------------------------- |
 | `magic`         |     0      | `u8[4]`  |  必須  |  不可  | `EKSN`（ASCII） | 固定                                             | 固定                                             |
-| `format_major`  |     4      | `u16`    |  必須  |  不可  | 2               | 主版数が違う場合は、読み込みを拒否する（`v2.0`: CONFIG 72B） |                                                  |
+| `format_major`  |     4      | `u16`    |  必須  |  不可  | 3               | 主版数が違う場合は、読み込みを拒否する（`v3.0`: 汎用 CONFIG 64B） |                                                  |
 | `format_minor`  |     6      | `u16`    |  必須  |  不可  | 0               | 副版数。4.1節の規則に従う                        |                                                  |
 | `flags`         |     8      | `u32`    |  必須  |  不可  | 0               | 予約                                             |                                                  |
 | `section_count` |     12     | `u32`    |  必須  |  不可  | 9               | 含まれるセクションの数                           | 副版数でセクションが増えた場合は、この値が増える |
@@ -215,7 +213,7 @@ erDiagram
 | `reserved`      |     4      | `u32`    |  必須  |  不可  | 0            | 0                                     |                                                                           |
 | `length`        |     8      | `u64`    |  必須  |  不可  | なし         | 続くセクション本体のバイト数。8の倍数 |                                                                           |
 
-#### CONFIG_SECTION（72バイト）
+#### CONFIG_SECTION（64バイト）
 
 | フィールド              | オフセット | データ型 | 必須性 | NULL可 | デフォルト値 | 許容値・制約                                                         |
 | :---------------------- | :--------: | :------- | :----: | :----: | :----------- | :------------------------------------------------------------------- |
@@ -226,15 +224,13 @@ erDiagram
 | `strategy_arena_size`   |     24     | `u64`    |  必須  |  不可  | なし         | `strategy_arena_offset` との合計が `arena_size` 以下                 |
 | `action_queue_capacity` |     32     | `u32`    |  必須  |  不可  | なし         | 1以上                                                                |
 | `payload_record_size`   |     36     | `u32`    |  必須  |  不可  | 64           | 16以上の8の倍数。`ActionArrival` のペイロードが1バイト以上になるため |
-| `price_scale_exp`       |     40     | `i32`    |  必須  |  不可  | なし         | 0以下。価格の小数点の位置                                            |
-| `qty_scale_exp`         |     44     | `i32`    |  必須  |  不可  | なし         | 0以下。数量の小数点の位置                                            |
-| `prng_algorithm`        |     48     | `u16`    |  必須  |  不可  | なし         | 1: Xoshiro256++（OPEN-03 で決定。DD 2.6節）。2以上は将来用に予約     |
-| `reserved0`             |     50     | `u16`    |  必須  |  不可  | 0            | 0                                                                    |
-| `exec_state_max_bytes`  |     52     | `u32`    |  必須  |  不可  | なし         | `EXEC_STATE` の本体の最大バイト数。初期化時に宣言する                |
-| `feed_token_max_bytes`  |     56     | `u32`    |  必須  |  不可  | 4096         | 1つの位置トークンの最大バイト数                                      |
-| `reserved1`             |     60     | `u32`    |  必須  |  不可  | 0            | 0                                                                    |
-| `strategy_event_mask`   |     64     | `u32`    |  必須  |  不可  | `0xFFFF_FFFF` | 戦略通知購読マスク（`1 << event_type`、Issue #44）。`restore` 時に一致検査する |
-| `strategy_batch_size`   |     68     | `u32`    |  必須  |  不可  | 1            | 1以上。通常実行バッチ上限件数（Issue #43）。`restore` 時に一致検査する |
+| `prng_algorithm`        |     40     | `u16`    |  必須  |  不可  | なし         | 1: Xoshiro256++（OPEN-03 で決定。DD 2.6節）。2以上は将来用に予約     |
+| `reserved0`             |     42     | `u16`    |  必須  |  不可  | 0            | 0                                                                    |
+| `env_state_max_bytes`   |     44     | `u32`    |  必須  |  不可  | なし         | `EXEC_STATE`（環境状態）本体の最大バイト数。初期化時に宣言する（旧 `exec_state_max_bytes`） |
+| `feed_token_max_bytes`  |     48     | `u32`    |  必須  |  不可  | 4096         | 1つの位置トークンの最大バイト数                                      |
+| `reserved1`             |     52     | `u32`    |  必須  |  不可  | 0            | 0                                                                    |
+| `strategy_event_mask`   |     56     | `u32`    |  必須  |  不可  | `0xFFFF_FFFF` | 戦略通知購読マスク（`1 << event_type`、Issue #44）。`restore` 時に一致検査する |
+| `strategy_batch_size`   |     60     | `u32`    |  必須  |  不可  | 1            | 1以上。通常実行バッチ上限件数（Issue #43）。`restore` 時に一致検査する |
 
 #### CLOCK_SECTION（24バイト）
 
@@ -303,14 +299,14 @@ erDiagram
 |      6       | `ACTION_QUEUE` |    必須    | 要素数（`u64`）と、`(timestamp_ns, stream_id, sequence_id)` の昇順に並べた `EVENT_RECORD`                                                                              |
 |      7       | `HISTORY_RING` |    必須    | 要素数（`u64`）と、最古から最新の順に並べた `EVENT_RECORD`。リングバッファの回転位置は保存しない。復元時は、先頭から詰める                                             |
 |      8       | `FEED_STATES`  |    必須    | 要素数（`u64`）と、`stream_id` の昇順に並べた `FEED_STATE_ENTRY`                                                                                                       |
-|      9       | `EXEC_STATE`   |    必須    | 長さ（`u64`）と、`ExecutionPort` が定義する不透明なバイト列。末尾を0で8の倍数に揃える                                                                                  |
+|      9       | `EXEC_STATE`   |    必須    | 長さ（`u64`）と、`EnvironmentPort`（旧 `ExecutionPort`）が定義する不透明なバイト列。末尾を0で8の倍数に揃える |
 
 - **イベントのペイロードは、すべて埋め込む。** `MERGE_HEADS`、`ACTION_QUEUE`、`HISTORY_RING` の `EVENT_RECORD` は、ペイロードを含む。`payload_idx` は0を書く。
 - **ヒープの配置は保存しない。** マージキューの内部配列の並びは保存せず、先頭イベントだけを添字順に保存する。
-- **`EXEC_STATE` と位置トークンの最大長**: `exec_state_max_bytes` と `feed_token_max_bytes` を、初期化時に宣言する。これを超える状態は、`capture` の失敗として扱う（拒否と手順は DD）。
+- **`EXEC_STATE` と位置トークンの最大長**: `env_state_max_bytes`（旧 `exec_state_max_bytes`）と `feed_token_max_bytes` を、初期化時に宣言する。これを超える状態は、`capture` の失敗として扱う（拒否と手順は DD）。
 - **スナップショットの最大サイズ**: 次の式で、初期化時に決まる。capture 用のバッファは、この大きさで初期化時に確保する（ADR-004）。
 
-  最大サイズ = 64（`SNAPSHOT_HEADER`）+ 16 × 9（セクションヘッダ）+ 72（`CONFIG`）+ 24（`CLOCK`）+ 40（`PRNG`）+ `arena_size` + `stream_count` × (8 + R) + (8 + `action_queue_capacity` × R) + (8 + `history_ring_len` × R) + (8 + `stream_count` × (16 + `feed_token_max_bytes` を8の倍数に切り上げた値)) + (8 + `exec_state_max_bytes` を8の倍数に切り上げた値)
+  最大サイズ = 64（`SNAPSHOT_HEADER`）+ 16 × 9（セクションヘッダ）+ 64（`CONFIG`）+ 24（`CLOCK`）+ 40（`PRNG`）+ `arena_size` + `stream_count` × (8 + R) + (8 + `action_queue_capacity` × R) + (8 + `history_ring_len` × R) + (8 + `stream_count` × (16 + `feed_token_max_bytes` を8の倍数に切り上げた値)) + (8 + `env_state_max_bytes` を8の倍数に切り上げた値)
 
   ここで R = 32 + `payload_record_size`（`EVENT_RECORD` のバイト数）。
 - **外部ポートの状態の直列化契約**: `FEED_STATES` と `EXEC_STATE` のバイト列は、次を満たす。
@@ -332,6 +328,15 @@ erDiagram
 |      18      | `Fill`          | システム | 約定結果                             |
 
 - 1〜15 は市場イベント、16〜31 はシステムイベントに予約する。32 以上は将来用とする。
+- **区分と、表に名前のない値**: 次の3区分に分ける。区分の範囲内の値は、表に名前がなくても有効な `event_type` とし、`core` はペイロードの中身を解釈しない（意味は利用側が決める）。
+
+  | 区分 | 範囲 | 表に名前のある値 | `core` の扱い |
+  | :--- | :---: | :--- | :--- |
+  | 観測（市場イベント。金融以外では観測） | 1〜15 | `Tick`（1）〜`Timer`（5） | 外部フィードが供給できる。`ExecutionPort` の `on_market_event` を呼び、履歴ウィンドウへ入れ、戦略へ通知する |
+  | アクションの到達 | 16 | `ActionArrival` | `ExecutionPort` の `on_arrival` を呼ぶ。履歴へ入れず、戦略へ通知しない |
+  | 応答 | 17〜31 | `OrderAck`（17）、`Fill`（18） | `ExecutionPort` の結果として受け付ける。履歴へ入れず、戦略へ通知する（`strategy_event_mask` で選択可） |
+
+  0 と 32 以上は、外部フィード、`ExecutionPort` の結果、スナップショットのいずれでも無効である。
 
 #### 標準ペイロード配置の共通原則
 
@@ -432,7 +437,7 @@ erDiagram
 | `fee`           |     32     | `i64`                             |  必須  |  不可  | 0            | `price_scale_exp` に基づく固定小数点手数料                                                       |
 | `ext_reserved`  |     40     | `u8[payload_record_size - 40]`    |  必須  |  不可  | 0 で埋める   | 末尾余白／利用側拡張領域（標準書き込みは 0）                                                     |
 
-- 未知の `event_type` は、読み込み時に拒否する。
+- 範囲外（0 と 32 以上）の `event_type` は、読み込み時に拒否する。2.4節の区分の範囲内で、表に名前のない値は拒否しない。
 
 ### 2.5 状態ハッシュと出力ハッシュ
 
@@ -490,9 +495,10 @@ erDiagram
 | 移行元バージョン | 移行先バージョン | 実行契機             | 変換内容・保持する旧フィールド                                                          | ロールバック可否・方法 | 失敗時の扱い                                   |
 | :--------------- | :--------------- | :------------------- | :-------------------------------------------------------------------------------------- | :--------------------- | :--------------------------------------------- |
 | 1.0              | 2.0              | スナップショット生成 | `CONFIG_SECTION` を 64B→72B へ拡張し `strategy_event_mask`/`strategy_batch_size` を追加 | 不可（旧形式を拒否）   | `format_major != 2` により `ERR_SNAPSHOT_INVALID` |
+| 2.0              | 3.0              | スナップショット生成 | 汎用化（Issue #57）：`CONFIG_SECTION` から `price_scale_exp`・`qty_scale_exp` を削除（72B→64B）し、`exec_state_max_bytes` を `env_state_max_bytes` へ改称 | 不可（旧形式を拒否）   | `format_major != 3` により `ERR_SNAPSHOT_INVALID` |
 
 - **旧バージョン互換**: `format_major` が違うファイルは、読み込みを拒否する。変換はしない。
-- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクションの変更と追加。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、それ自体は主版数引き上げの対象外とする（現行の既定ヘッダ版数 `v2.0` は `CONFIG_SECTION` 拡張に伴うもので、下表の移行規則に従う）。
+- **主版数を上げる変更**: `EventHeader`、`event_type` の値、`flags` のビット、必須セクション・`CONFIG_SECTION` 構成の変更と追加。ただし、2.4節で区分を定めた範囲（1〜31）の中で、表に名前のない値を使うことは、値の追加ではなく予約範囲の利用なので、主版数引き上げの対象外とする（`Rev.2.2` で範囲 1〜31 に拡張）。0 と 32 以上の値を有効にする変更は、主版数を上げる。なお、既存 `event_type`（`Tick`〜`Fill`）に対する固定長 `payload` バイト列の標準配置追加（2.4節）は `EVENT_RECORD`・`SNAPSHOT_HEADER`・必須セクション構成を変更しないため、それ自体は主版数引き上げの対象外とする（現行の既定ヘッダ版数 `v3.0` は `CONFIG_SECTION` の汎用化 64B 構成に伴うもので、上表の移行規則に従う）。
 - **副版数でできる変更**: 必須でない（`required` が0の）セクションの追加だけ。読み込み側は、未知のセクションを `length` で読み飛ばす。`section_count` は、含まれるセクションの数で、固定値ではない。
 - **予約領域**: 読み込み時に0以外なら、拒否する。予約領域を使う変更は、主版数を上げる。
 - **トレースログの互換**: `TRACE_HEADER` の `format_major` が違うファイルは、読み込みを拒否する。副版数でできる変更は、`TRACE_RECORD` の末尾にフィールドを足して `record_size` を大きくすることだけである。読み込み側は、`record_size` でレコードを区切り、既知のフィールドだけを読む。
@@ -520,7 +526,7 @@ erDiagram
 - セクションが、`section_id` の昇順で、各1回だけ並び、全セクションの（16 + `length`）の合計が、`body_length` と一致する。
 - 必須セクションがすべてある。
 - 予約領域がすべて0である。
-- `event_type` が、2.4節の既知の値である。
+- `event_type` が、2.4節の区分の範囲内（1〜31）である。表に名前のない値も有効とする。
 
 トレースログの読み込み側は、次を検査する。
 - `TRACE_HEADER` の `magic` と `format_major` が一致する。
@@ -563,3 +569,5 @@ erDiagram
 | Rev.1.1 | 2026-12-03 | xzyozi | 2.4節に `Tick`/`Bar`/`BookUpdate`/`Indicator`/`Timer`/`OrderAck`/`Fill` の標準ペイロード配置を追加し、`BookUpdate` 上限（既定 64B 時 3 段／最大 16 段）と不透明バイト列・末尾拡張互換方針を確定（Issue #42）。 |
 | Rev.2.0 | 2026-12-03 | xzyozi | `CONFIG_SECTION` を 64B → 72B へ拡張して `strategy_event_mask`（Issue #44）と `strategy_batch_size`（Issue #43）を追加し、`SNAPSHOT_FORMAT_MAJOR` を `2`（v2.0）へ引き上げた。 |
 | Rev.2.1 | 2026-12-03 | xzyozi | Issue #38 レビュー反映：1.2節 ER図の `CONFIG_SECTION` へ `strategy_event_mask`・`strategy_batch_size` を追記し、4.1節の主版数互換表記を `v2.0` に合わせて明確化した。 |
+| Rev.2.2 | 2026-12-04 | xzyozi | 2.4節に `event_type` の3区分（観測 1〜15、アクションの到達 16、応答 17〜31）と、表に名前のない値の扱いを追加した。2.5節・4.3節の読み込み検査を範囲 1〜31 に改め、4.1節の主版数の規則に、予約範囲内の利用は対象外である旨を明記した。スナップショットの形式は `v2.0` のまま変わらない。 |
+| Rev.3.0 | 2026-12-05 | xzyozi | Issue #57（汎用コア純化）：`CONFIG_SECTION` から金融向け `price_scale_exp`・`qty_scale_exp` を削除（72B→64B）し、`exec_state_max_bytes` を `env_state_max_bytes` へ改称、`SNAPSHOT_FORMAT_MAJOR` を `3`（`v3.0`）へ引き上げた。 |

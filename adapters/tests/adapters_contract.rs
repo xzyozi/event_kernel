@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -5,15 +6,90 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ek_adapters::{
     BinarySoaFeed, CsvFeed, DiskSnapshotStore, DiskTraceSink, EventInputRecord,
-    MemorySnapshotStore, ParquetFeed, SimExecutionAdapter, TraceLogReader, VecFeedAdapter,
-    validate_run_id, write_parquet_events,
+    MemorySnapshotStore, TraceLogReader, VecFeedAdapter, validate_run_id,
 };
+#[cfg(feature = "parquet")]
+use ek_adapters::{ParquetFeed, write_parquet_events};
 use ek_core::{
     Action, Context, ERR_INVALID_ARGUMENT, ERR_PORT_FAILURE, ERR_SNAPSHOT_INVALID, ERR_SNAPSHOT_IO,
-    EventFeedPort, EventHeader, EventRecord, ExecutionPort, Kernel, KernelConfig, PortError,
-    RUN_SNAPSHOT_REQUESTED, RunLimit, STEP_FINISHED, SnapshotPort, Strategy, StrategyStatus,
+    EnvironmentPort, EventFeedPort, EventHeader, EventRecord, Kernel, KernelConfig, PortError,
+    Prng, RUN_SNAPSHOT_REQUESTED, RunLimit, STEP_FINISHED, SnapshotPort, Strategy, StrategyStatus,
     TraceHeader, TraceRecord, event_type, flags,
 };
+
+#[derive(Clone, Default)]
+struct TestEchoEnv {
+    delay_ns: i64,
+    pending: VecDeque<(EventHeader, Vec<u8>)>,
+}
+
+impl TestEchoEnv {
+    fn new(delay_ns: i64) -> Self {
+        Self {
+            delay_ns,
+            pending: VecDeque::new(),
+        }
+    }
+}
+
+impl EnvironmentPort for TestEchoEnv {
+    fn on_arrival(&mut self, event: EventRecord<'_>, rng: &mut Prng) -> Result<(), PortError> {
+        let _rnd = rng.next_u64();
+        let mut hdr = event.header;
+        hdr.timestamp_ns = event.header.timestamp_ns.saturating_add(self.delay_ns);
+        hdr.event_type = 19; // 汎用応答（17〜31）
+        hdr.payload_idx = 0;
+        self.pending.push_back((hdr, event.payload.to_vec()));
+        Ok(())
+    }
+
+    fn on_observation(
+        &mut self,
+        _event: EventRecord<'_>,
+        _history: ek_core::HistoryView<'_>,
+        _rng: &mut Prng,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn poll_result(
+        &mut self,
+        header: &mut EventHeader,
+        payload: &mut [u8],
+    ) -> Result<bool, PortError> {
+        let Some((hdr, pl)) = self.pending.pop_front() else {
+            return Ok(false);
+        };
+        *header = hdr;
+        payload.fill(0);
+        let n = payload.len().min(pl.len());
+        payload[..n].copy_from_slice(&pl[..n]);
+        Ok(true)
+    }
+
+    fn capture_state(&self, out: &mut [u8]) -> Result<usize, PortError> {
+        if out.len() < 8 {
+            return Err(PortError(ERR_PORT_FAILURE));
+        }
+        out[..8].copy_from_slice(&(self.pending.len() as u64).to_le_bytes());
+        Ok(8)
+    }
+
+    fn validate_state(&self, state: &[u8]) -> Result<(), PortError> {
+        if state.len() != 8 {
+            return Err(PortError(ERR_PORT_FAILURE));
+        }
+        Ok(())
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), PortError> {
+        if state.len() != 8 {
+            return Err(PortError(ERR_PORT_FAILURE));
+        }
+        self.pending.clear();
+        Ok(())
+    }
+}
 
 struct TempDirGuard {
     path: PathBuf,
@@ -89,10 +165,8 @@ fn test_config(trace_enabled: bool) -> KernelConfig {
         strategy_arena_size: 256,
         action_queue_capacity: 64,
         payload_record_size: 32,
-        price_scale_exp: -2,
-        qty_scale_exp: 0,
         prng_seed: 12345,
-        exec_state_max_bytes: 1024,
+        env_state_max_bytes: 1024,
         feed_token_max_bytes: 64,
         hash_interval: 1,
         trace_enabled,
@@ -125,7 +199,7 @@ fn tc016_disk_snapshot_atomic_write_collision_and_scoped_cleanup() {
     let kernel = Kernel::create(
         test_config(false),
         feed,
-        SimExecutionAdapter::default(),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
     )
     .expect("create");
@@ -200,7 +274,7 @@ fn tc016_disk_trace_exclusive_create_and_partial_tail_truncation() {
     let kernel = Kernel::create_with_trace(
         test_config(true),
         feed,
-        SimExecutionAdapter::default(),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
         trace,
     )
@@ -236,6 +310,7 @@ fn tc016_disk_trace_exclusive_create_and_partial_tail_truncation() {
     );
 }
 
+#[cfg(feature = "parquet")]
 #[test]
 fn parquet_csv_binary_feeds_and_restore_determinism() {
     let temp = TempDirGuard::new("feeds");
@@ -275,7 +350,7 @@ fn parquet_csv_binary_feeds_and_restore_determinism() {
     let k_pq = Kernel::create_with_trace(
         test_config(true),
         pq_feed,
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
         trace_pq,
     )
@@ -298,7 +373,7 @@ fn parquet_csv_binary_feeds_and_restore_determinism() {
     let k_pq_restored = Kernel::create_with_trace(
         test_config(true),
         pq_feed_restored,
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
         DiskTraceSink::create(&temp.path, "pq-restored-trace").unwrap(),
     )
@@ -313,7 +388,7 @@ fn parquet_csv_binary_feeds_and_restore_determinism() {
     let k_bin = Kernel::create_with_trace(
         test_config(true),
         bin_feed,
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
         trace_bin,
     )
@@ -332,7 +407,7 @@ fn parquet_csv_binary_feeds_and_restore_determinism() {
     let k_csv = Kernel::create_with_trace(
         test_config(true),
         csv_feed,
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         OrderEveryTickStrategy,
         trace_csv,
     )
@@ -348,6 +423,7 @@ fn parquet_csv_binary_feeds_and_restore_determinism() {
     assert_eq!(fs::read(trace_csv_done.path()).unwrap(), trace_pq_bytes);
 }
 
+#[cfg(feature = "parquet")]
 #[test]
 fn parquet_supports_high_bit_unsigned_ids_and_validates_schema() {
     let temp = TempDirGuard::new("parquet-u64-u32");
@@ -392,19 +468,8 @@ fn parquet_supports_high_bit_unsigned_ids_and_validates_schema() {
 }
 
 #[test]
-fn hardening_rejects_corrupt_exec_state_oversized_payload_and_bad_trace() {
-    // 1. decode_exec_state: 32バイト入力で count = u32::MAX を指定しても OOM せず Err を返す
-    let exec = SimExecutionAdapter::default();
-    let mut corrupt = Vec::with_capacity(32);
-    corrupt.extend_from_slice(b"EKEX");
-    corrupt.extend_from_slice(&u32::MAX.to_le_bytes());
-    corrupt.extend_from_slice(&[0u8; 24]);
-    assert_eq!(
-        exec.validate_state(&corrupt),
-        Err(PortError(ERR_PORT_FAILURE))
-    );
-
-    // 2. CSV 先頭に空行・# コメントがあってもヘッダ行をスキップできること
+fn hardening_rejects_oversized_payload_and_bad_trace() {
+    // 1. CSV 先頭に空行・# コメントがあってもヘッダ行をスキップできること
     let csv = CsvFeed::from_str_csv(
         "\n# leading comment\ntimestamp_ns,sequence_id,stream_id,event_type,flags,payload_hex\n100,1,0,1,0,0a0b\n",
     )
@@ -455,143 +520,7 @@ fn hardening_rejects_corrupt_exec_state_oversized_payload_and_bad_trace() {
     );
 }
 
-#[test]
-fn sim_execution_produces_ds_fill_layout_and_feeds_preserve_standard_payloads() {
-    use ek_core::Prng;
-
-    // 1. SimExecutionAdapter が EK-DS-001 2.4節の標準 Fill レイアウトを出力すること
-    let mut exec = SimExecutionAdapter::new(5, 12_345, 7);
-    let mut rng = Prng::from_seed(99);
-    let arrival_pl = [0u8; 64];
-    let arrival_hdr = EventHeader {
-        timestamp_ns: 1_000,
-        sequence_id: 42,
-        stream_id: ek_core::ACTION_STREAM_ID,
-        event_type: event_type::ACTION_ARRIVAL,
-        flags: 0,
-        payload_idx: 0,
-    };
-    exec.on_arrival(
-        ek_core::EventRecord {
-            header: arrival_hdr,
-            payload: &arrival_pl,
-        },
-        &mut rng,
-    )
-    .expect("on_arrival");
-
-    let mut fill_hdr = EventHeader::default();
-    let mut fill_pl = [0xFFu8; 64];
-    assert!(exec.poll_result(&mut fill_hdr, &mut fill_pl).expect("poll"));
-    assert_eq!(fill_hdr.event_type, event_type::FILL);
-    assert_eq!(fill_hdr.timestamp_ns, 1_005);
-    assert_eq!(u64::from_le_bytes(fill_pl[0..8].try_into().unwrap()), 42);
-    assert_eq!(u32::from_le_bytes(fill_pl[8..12].try_into().unwrap()), 0);
-    assert_eq!(fill_pl[12] as i8, 1);
-    assert_eq!(&fill_pl[13..16], &[0u8; 3]);
-    assert_eq!(
-        i64::from_le_bytes(fill_pl[16..24].try_into().unwrap()),
-        12_345
-    );
-    assert_eq!(i64::from_le_bytes(fill_pl[24..32].try_into().unwrap()), 7);
-    assert_eq!(i64::from_le_bytes(fill_pl[32..40].try_into().unwrap()), 0);
-    assert_eq!(&fill_pl[40..64], &[0u8; 24]);
-
-    // 2. DS 2.4節の 64B 標準市場イベント（Tick/Bar/BookUpdate(3段)/Indicator/Timer）を
-    // CsvFeed / BinarySoaFeed / ParquetFeed がビット単位で往復できること
-    let mut tick_pl = [0u8; 64];
-    tick_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
-    tick_pl[4] = (-1i8) as u8;
-    tick_pl[8..16].copy_from_slice(&15_000i64.to_le_bytes());
-    tick_pl[16..24].copy_from_slice(&5i64.to_le_bytes());
-
-    let mut bar_pl = [0u8; 64];
-    bar_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
-    bar_pl[8..16].copy_from_slice(&100i64.to_le_bytes());
-    bar_pl[16..24].copy_from_slice(&120i64.to_le_bytes());
-    bar_pl[24..32].copy_from_slice(&90i64.to_le_bytes());
-    bar_pl[32..40].copy_from_slice(&110i64.to_le_bytes());
-    bar_pl[40..48].copy_from_slice(&500i64.to_le_bytes());
-
-    let mut book_pl = [0u8; 64];
-    book_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
-    book_pl[4] = 3; // level_count = 3 (64B 上限)
-    book_pl[5] = 1; // IsSnapshot
-    book_pl[6..8].copy_from_slice(&0b101u16.to_le_bytes()); // Ask, Bid, Ask
-    for i in 0..3usize {
-        let base = 8 + i * 16;
-        book_pl[base..base + 8].copy_from_slice(&(10_000 + i as i64).to_le_bytes());
-        book_pl[base + 8..base + 16].copy_from_slice(&((i + 1) as i64 * 10).to_le_bytes());
-    }
-
-    let mut ind_pl = [0u8; 64];
-    ind_pl[0..4].copy_from_slice(&1u32.to_le_bytes());
-    ind_pl[4..8].copy_from_slice(&7u32.to_le_bytes());
-    ind_pl[8..16].copy_from_slice(&420_000i64.to_le_bytes());
-    ind_pl[16..20].copy_from_slice(&(-4i32).to_le_bytes());
-    ind_pl[20..24].copy_from_slice(&14u32.to_le_bytes());
-
-    let mut timer_pl = [0u8; 64];
-    timer_pl[0..8].copy_from_slice(&99u64.to_le_bytes());
-    timer_pl[8..16].copy_from_slice(&777u64.to_le_bytes());
-
-    let market_recs: Vec<EventInputRecord> = [
-        (event_type::TICK, tick_pl),
-        (event_type::BAR, bar_pl),
-        (event_type::BOOK_UPDATE, book_pl),
-        (event_type::INDICATOR, ind_pl),
-        (event_type::TIMER, timer_pl),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(idx, (et, pl))| EventInputRecord {
-        header: EventHeader {
-            timestamp_ns: (idx as i64 + 1) * 100,
-            sequence_id: idx as u64 + 1,
-            stream_id: 0,
-            event_type: et,
-            flags: 0,
-            payload_idx: 0,
-        },
-        payload: pl.to_vec(),
-    })
-    .collect();
-
-    let temp = TempDirGuard::new("std-payloads");
-    let pq_path = temp.path.join("std.parquet");
-    let bin_path = temp.path.join("std.ekbin");
-    write_parquet_events(&pq_path, &market_recs).unwrap();
-    BinarySoaFeed::write_file(&bin_path, &market_recs, 64).unwrap();
-    let mut csv_text =
-        String::from("timestamp_ns,sequence_id,stream_id,event_type,flags,payload_hex\n");
-    for rec in &market_recs {
-        let hex: String = rec.payload.iter().map(|b| format!("{b:02x}")).collect();
-        csv_text.push_str(&format!(
-            "{},{},{},{},{},{hex}\n",
-            rec.header.timestamp_ns,
-            rec.header.sequence_id,
-            rec.header.stream_id,
-            rec.header.event_type,
-            rec.header.flags,
-        ));
-    }
-
-    let mut feeds: [Box<dyn EventFeedPort>; 3] = [
-        Box::new(ParquetFeed::from_path(&pq_path).unwrap()),
-        Box::new(BinarySoaFeed::from_path(&bin_path).unwrap()),
-        Box::new(CsvFeed::from_str_csv(&csv_text).unwrap()),
-    ];
-    for feed in &mut feeds {
-        for expected in &market_recs {
-            let mut hdr = EventHeader::default();
-            let mut pl = [0u8; 64];
-            feed.pop_next(&mut hdr, &mut pl).unwrap();
-            assert_eq!(hdr, expected.header);
-            assert_eq!(pl.as_slice(), expected.payload.as_slice());
-        }
-    }
-}
-
+#[cfg(feature = "parquet")]
 fn records_to_csv(records: &[EventInputRecord]) -> String {
     let mut csv_text =
         String::from("timestamp_ns,sequence_id,stream_id,event_type,flags,payload_hex\n");
@@ -609,12 +538,14 @@ fn records_to_csv(records: &[EventInputRecord]) -> String {
     csv_text
 }
 
+#[cfg(feature = "parquet")]
 struct HybridE2eStrategy {
     single_seen: Vec<(i64, u32, u16)>,
     batch_groups: Vec<Vec<(i64, u32, u16)>>,
     fills_decoded: u32,
 }
 
+#[cfg(feature = "parquet")]
 impl HybridE2eStrategy {
     fn new() -> Self {
         Self {
@@ -639,17 +570,11 @@ impl HybridE2eStrategy {
             if rc != 0 {
                 return rc.unsigned_abs();
             }
-        } else if ev.header.event_type == event_type::FILL {
+        } else if ev.header.event_type == 19 {
             fill_count += 1;
             self.fills_decoded += 1;
-            // EK-DS-001 2.4 Fill 標準レイアウトを復号して整合検証する。
-            let side = ev.payload[12] as i8;
-            let fill_price = i64::from_le_bytes(ev.payload[16..24].try_into().unwrap());
-            let fill_qty = i64::from_le_bytes(ev.payload[24..32].try_into().unwrap());
-            assert_eq!(side, 1);
-            assert_eq!(fill_price, 25_000);
-            assert_eq!(fill_qty, 2);
-            ctx.strategy_arena()[16..24].copy_from_slice(&fill_price.to_le_bytes());
+            let val = i64::from_le_bytes(ev.payload[0..8].try_into().unwrap());
+            ctx.strategy_arena()[16..24].copy_from_slice(&val.to_le_bytes());
         } else {
             panic!(
                 "non-subscribed event reached strategy: {}",
@@ -664,6 +589,7 @@ impl HybridE2eStrategy {
     }
 }
 
+#[cfg(feature = "parquet")]
 impl Strategy for HybridE2eStrategy {
     fn on_event(&mut self, ctx: &mut Context<'_>, event: EventRecord<'_>) -> StrategyStatus {
         self.single_seen.push((
@@ -699,6 +625,7 @@ impl Strategy for HybridE2eStrategy {
     }
 }
 
+#[cfg(feature = "parquet")]
 #[test]
 fn e2e_multi_feed_batch_mask_sim_exec_snapshot_trace_roundtrip() {
     use ek_core::event_type_bit;
@@ -747,7 +674,7 @@ fn e2e_multi_feed_batch_mask_sim_exec_snapshot_trace_roundtrip() {
 
     let mut cfg = test_config(true);
     cfg.payload_record_size = 64;
-    cfg.strategy_event_mask = event_type_bit(event_type::TICK) | event_type_bit(event_type::FILL);
+    cfg.strategy_event_mask = event_type_bit(event_type::TICK) | event_type_bit(19);
     cfg.strategy_batch_size = 3;
 
     let open_feeds = || -> Vec<Box<dyn EventFeedPort>> {
@@ -763,7 +690,7 @@ fn e2e_multi_feed_batch_mask_sim_exec_snapshot_trace_roundtrip() {
     let kernel = Kernel::create_multi_with_trace(
         cfg,
         open_feeds(),
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         HybridE2eStrategy::new(),
         trace_sink,
     )
@@ -790,10 +717,6 @@ fn e2e_multi_feed_batch_mask_sim_exec_snapshot_trace_roundtrip() {
         u32::from_le_bytes(expected_arena[12..16].try_into().unwrap()),
         5
     );
-    assert_eq!(
-        i64::from_le_bytes(expected_arena[16..24].try_into().unwrap()),
-        25_000
-    );
 
     let (_, _, strat_done, mut trace_done) = kernel.destroy_with_trace();
     trace_done.sync().unwrap();
@@ -814,7 +737,7 @@ fn e2e_multi_feed_batch_mask_sim_exec_snapshot_trace_roundtrip() {
     let kernel2 = Kernel::create_multi_with_trace(
         cfg,
         open_feeds(),
-        SimExecutionAdapter::new(5, 25_000, 2),
+        TestEchoEnv::new(5),
         HybridE2eStrategy::new(),
         DiskTraceSink::create(&temp.path, "e2e-trace-2").unwrap(),
     )
