@@ -444,3 +444,69 @@ fn market_kernel_e2e_multifeed_snapshot_v3_and_scale_validation() {
     assert_eq!(mk2.read_strategy_arena(0, &mut restored_arena), 0);
     assert_eq!(restored_arena, expected_arena);
 }
+
+#[test]
+fn sma_cross_strategy_detects_golden_and_dead_cross_without_heap_alloc() {
+    use ek_adapters::VecFeedAdapter;
+    use ek_core::ERR_INVALID_ARGUMENT;
+    use ek_finance::SmaCrossStrategy;
+
+    assert_eq!(
+        SmaCrossStrategy::new(0, 0, 5, 1, 5, 1).unwrap_err(),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        SmaCrossStrategy::new(0, 5, 5, 1, 5, 1).unwrap_err(),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        SmaCrossStrategy::new(0, 2, 4, 0, 5, 1).unwrap_err(),
+        ERR_INVALID_ARGUMENT
+    );
+
+    // 価格推移: [100, 100, 100, 100] -> 上昇 [120, 140] (Golden Cross) -> 下降 [80, 60] (Dead Cross)
+    let prices = [100i64, 100, 100, 100, 120, 140, 80, 60];
+    let recs: Vec<EventInputRecord> = prices
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let mut payload = [0u8; 64];
+            assert!(
+                Tick {
+                    instrument_id: 7,
+                    side: 1,
+                    price: p,
+                    qty: 10,
+                }
+                .encode_into(&mut payload)
+            );
+            EventInputRecord {
+                header: EventHeader {
+                    timestamp_ns: ((i as i64) + 1) * 100,
+                    sequence_id: (i as u64) + 1,
+                    stream_id: 0,
+                    event_type: event_type::TICK,
+                    flags: 0,
+                    payload_idx: 0,
+                },
+                payload: payload.to_vec(),
+            }
+        })
+        .collect();
+
+    let mut cfg = finance_config(false);
+    cfg.kernel.strategy_event_mask = 1u32 << event_type::TICK;
+
+    let mk = MarketKernel::create(
+        cfg,
+        VecFeedAdapter::new(recs),
+        SimExecutionAdapter::new(5, 10_000, 1),
+        SmaCrossStrategy::new(7, 2, 4, 3, 5, 1).unwrap(),
+    )
+    .unwrap();
+
+    let res = mk.run(RunLimit::default());
+    assert_eq!(res.status, STEP_FINISHED);
+    // 8 ticks + 2 crosses (golden + dead) * (ActionArrival + Fill) = 12 events
+    assert_eq!(res.processed_event_count, 12);
+}

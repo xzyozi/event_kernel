@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "2.1"
+version: "2.2"
 created_at: "2026-11-26"
-updated_at: "2026-12-06"
+updated_at: "2026-12-07"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -254,6 +254,7 @@ flowchart LR
 | `KernelConfig`       | `history_ring_len`, `arena_size`, `strategy_arena_offset`, `strategy_arena_size`, `action_queue_capacity`, `payload_record_size=64`, `prng_seed=0`, `env_state_max_bytes=1024`, `feed_token_max_bytes=4096`, `hash_interval=0`, `trace_enabled=False`, `max_total_bytes=268_435_456`, `strategy_event_mask=DEFAULT_STRATEGY_EVENT_MASK`, `strategy_batch_size=1` | `KernelConfig` | 不変データオブジェクト。制約違反時は `ValueError`（補助 `EventType` / `event_type_bit` を公開） |
 | `InMemoryEventFeed(timestamps, stream_id=0, event_type=1)` | `timestamps: Sequence[int]`, `stream_id=0`, `event_type=1` | `InMemoryEventFeed` | ネイティブ高速汎用イベントフィード（金融向け互換別名 `InMemoryMarketFeed` を提供） |
 | `NullEnvironment()`  | なし                                                                 | `NullEnvironment` | 無状態汎用環境ポート（`Kernel(..., execution=None, ...)` 時の既定値）        |
+| `NativeNoopStrategy()` / `NativePeriodicStrategy(...)` | `NativePeriodicStrategy(action_kind=1, latency_ns=5, interval=1, event_type_filter=None, payload=None)` | ネイティブ戦略 | `run()` 中に Python コールバック往復・GIL 取得を行わない汎用ネイティブ Rust 戦略（`event_kernel.finance.NativeSmaCrossStrategy` は金融向け SMA クロス版） |
 | `Kernel(config, feeds, execution=None, strategy=..., trace_sink=None)` | `execution=None` 時は `NullEnvironment` 相当、`trace_sink` は `trace_enabled=True` のとき必須、`False` のとき省略可 | `Kernel` | 初期化時に全メモリを確保し `Ready` 状態で生成。容量超過は `KernelCapacityError` |
 | `Kernel.init_strategy_arena(offset, data)` | `offset: int`（8の倍数）, `data: bytes | bytearray | memoryview` | `None` | `Ready` かつ `processed_event_count == 0` のときのみ書込可。違反時は `ValueError` |
 | `Kernel.read_strategy_arena(offset=0, length=None)` | `offset: int`, `length: int | None`（省略時は残り全体） | `bytes` | コピーを返す読み取り専用操作（状態不変） |
@@ -442,3 +443,4 @@ sequenceDiagram
 | Rev.1.4 | 2026-12-03 | xzyozi | C ABI (`0.2`: `EkKernelConfig`/`EkStrategyVTable::on_events`) および Python API（`KernelConfig.strategy_event_mask`/`strategy_batch_size`、`EventType`/`event_type_bit`、通常実行ハイブリッドバッチ `on_events`）を反映した（Issue #43/#44）。 |
 | Rev.2.0 | 2026-12-05 | xzyozi | Issue #57（汎用化）：C ABI を `1.0` へ引き上げ（`EkKernelConfig` から `price_scale_exp`/`qty_scale_exp` 削除・`env_state_max_bytes` 改称、`EkEnvVTable`/`on_observation` 化）、Python `KernelConfig` を同期した（Python 側ポートは互換維持のため `on_observation`/`on_market_event` 双方を許容）。 |
 | Rev.2.1 | 2026-12-06 | xzyozi | Issue #59（Python 汎用・金融ラッパ分離）：汎用 `InMemoryEventFeed`・`NullEnvironment`・`Kernel.export_events()` を追加し、金融向け API を `event_kernel.finance`（`FinanceKernel`・`MarketEventType`・標準ペイロードヘルパ `encode_*`/`decode_*`）へ分離した。 |
+| Rev.2.2 | 2026-12-07 | xzyozi | Python 境界往復ゼロのネイティブ Rust 戦略（`NativeNoopStrategy`・`NativePeriodicStrategy`・`event_kernel.finance.NativeSmaCrossStrategy`）を `EK-IF-001` へ追加した。 |

@@ -142,6 +142,30 @@ class InMemoryEventFeed:
 class NullEnvironment:
     def __init__(self) -> None: ...
 
+class NativeNoopStrategy:
+    def __init__(self) -> None: ...
+
+class NativePeriodicStrategy:
+    def __init__(
+        self,
+        action_kind: int = 1,
+        latency_ns: int = 5,
+        interval: int = 1,
+        event_type_filter: int | None = None,
+        payload: bytes | None = None,
+    ) -> None: ...
+
+class NativeSmaCrossStrategy:
+    def __init__(
+        self,
+        instrument_id: int = 0,
+        short_window: int = 5,
+        long_window: int = 20,
+        order_qty: int = 1,
+        latency_ns: int = 5,
+        action_kind: int = 1,
+    ) -> None: ...
+
 class SimExecution:
     def __init__(self, delay_ns: int = 5, initial_cash: int = 0) -> None: ...
 
