@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-12-08 12:05:32 UTC / 2026-12-08 21:05:32 JST",
-  "git_sha": "2534d8be846a",
+  "updated_at": "2026-12-08 12:12:26 UTC / 2026-12-08 21:12:26 JST",
+  "git_sha": "bef7fa1a23d3",
   "threshold_events_per_sec": 10000000,
   "cases": [
     {
       "label": "baseline",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 48386087.81,
+      "median_events_per_sec": 32043001.74,
       "nfr_03_met": true,
       "last_hash": "0x0000000000000000"
     },
@@ -15,7 +15,7 @@
       "label": "trace+xxh3(10k)",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 47883534.88,
+      "median_events_per_sec": 30770660.19,
       "nfr_03_met": true,
       "last_hash": "0xc245a0c173fb3f93"
     },
@@ -23,7 +23,7 @@
       "label": "2-stream+trace+xxh3(10k)",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 46275716.58,
+      "median_events_per_sec": 29286399.99,
       "nfr_03_met": true,
       "last_hash": "0x6d2725eeb186117c"
     }
