@@ -1,0 +1,75 @@
+{
+  "updated_at": "2026-12-08 12:28:48 UTC / 2026-12-08 21:28:48 JST",
+  "git_sha": "06b40dc30951",
+  "threshold_events_per_sec": 10000000,
+  "cases": [
+    {
+      "label": "baseline",
+      "events": 10000000,
+      "runs": 5,
+      "median_events_per_sec": 26299634.26,
+      "nfr_03_met": true,
+      "last_hash": "0x0000000000000000"
+    },
+    {
+      "label": "trace+xxh3(10k)",
+      "events": 10000000,
+      "runs": 5,
+      "median_events_per_sec": 25558015.02,
+      "nfr_03_met": true,
+      "last_hash": "0xc245a0c173fb3f93"
+    },
+    {
+      "label": "2-stream+trace+xxh3(10k)",
+      "events": 10000000,
+      "runs": 5,
+      "median_events_per_sec": 24152306.3,
+      "nfr_03_met": true,
+      "last_hash": "0x6d2725eeb186117c"
+    },
+    {
+      "label": "py:on_event",
+      "events": 20000,
+      "runs": 3,
+      "median_events_per_sec": 217943.86,
+      "median_elapsed_ms": 91.77,
+      "py_peak_kb": 6.36,
+      "threshold_events_per_sec": 50000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:on_events(batch=256)",
+      "events": 100000,
+      "runs": 3,
+      "median_events_per_sec": 13988672.81,
+      "median_elapsed_ms": 7.15,
+      "py_peak_kb": 8.76,
+      "threshold_events_per_sec": 200000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:NativeNoopStrategy",
+      "events": 1000000,
+      "runs": 3,
+      "median_events_per_sec": 19148691.68,
+      "median_elapsed_ms": 52.22,
+      "py_peak_kb": 0.05,
+      "threshold_events_per_sec": 5000000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:NativeSmaCrossStrategy",
+      "events": 1000000,
+      "runs": 3,
+      "median_events_per_sec": 12481275.9,
+      "median_elapsed_ms": 80.12,
+      "py_peak_kb": 0.05,
+      "threshold_events_per_sec": 5000000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    }
+  ]
+}

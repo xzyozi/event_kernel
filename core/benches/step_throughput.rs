@@ -165,14 +165,23 @@ impl TraceSink for CountingTraceSink {
     }
 }
 
+struct BenchCaseResult {
+    label: &'static str,
+    events: usize,
+    runs: usize,
+    median_events_per_sec: f64,
+    nfr_03_met: bool,
+    last_hash: u64,
+}
+
 fn run_bench_streams(
-    label: &str,
+    label: &'static str,
     events: usize,
     runs: usize,
     streams: &[(&[EventHeader], &[u8])],
     hash_interval: u64,
     trace_enabled: bool,
-) {
+) -> BenchCaseResult {
     let config = KernelConfig {
         history_ring_len: 64,
         arena_size: 4096,
@@ -191,6 +200,7 @@ fn run_bench_streams(
     };
 
     let mut rates = Vec::with_capacity(runs);
+    let mut final_hash = 0u64;
     for run in 0..runs {
         let feeds: Vec<SliceFeed<'_>> = streams
             .iter()
@@ -238,14 +248,24 @@ fn run_bench_streams(
             rate
         );
         rates.push(rate);
+        final_hash = trace.last_hash;
     }
     rates.sort_by(f64::total_cmp);
     let median = rates[rates.len() / 2];
+    let nfr_03_met = median >= 1e7;
     println!("[{label}] median: {median:.0} events/s (runs={runs}, input={events} market events)");
     println!(
         "[{label}] NFR-03 (>= 10,000,000 events/s): {}",
-        if median >= 1e7 { "met" } else { "not met" }
+        if nfr_03_met { "met" } else { "not met" }
     );
+    BenchCaseResult {
+        label,
+        events,
+        runs,
+        median_events_per_sec: median,
+        nfr_03_met,
+        last_hash: final_hash,
+    }
 }
 
 fn main() {
@@ -309,14 +329,38 @@ fn main() {
         (&headers_a[..], &payloads_a[..]),
         (&headers_b[..], &payloads_b[..]),
     ];
-    run_bench_streams("baseline", events, runs, &single, 0, false);
-    run_bench_streams("trace+xxh3(10k)", events, runs, &single, 10_000, true);
-    run_bench_streams(
-        "2-stream+trace+xxh3(10k)",
-        events,
-        runs,
-        &dual,
-        10_000,
-        true,
-    );
+    let results = [
+        run_bench_streams("baseline", events, runs, &single, 0, false),
+        run_bench_streams("trace+xxh3(10k)", events, runs, &single, 10_000, true),
+        run_bench_streams(
+            "2-stream+trace+xxh3(10k)",
+            events,
+            runs,
+            &dual,
+            10_000,
+            true,
+        ),
+    ];
+
+    if let Ok(json_path) = std::env::var("EK_BENCH_JSON")
+        && !json_path.is_empty()
+    {
+        if let Some(parent) = std::path::Path::new(&json_path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut json =
+            String::from("{\n  \"threshold_events_per_sec\": 10000000,\n  \"cases\": [\n");
+        for (idx, r) in results.iter().enumerate() {
+            let comma = if idx + 1 < results.len() { "," } else { "" };
+            json.push_str(&format!(
+                "    {{\"label\": \"{}\", \"events\": {}, \"runs\": {}, \"median_events_per_sec\": {:.2}, \"nfr_03_met\": {}, \"last_hash\": \"{:#018x}\"}}{}\n",
+                r.label, r.events, r.runs, r.median_events_per_sec, r.nfr_03_met, r.last_hash, comma
+            ));
+        }
+        json.push_str("  ]\n}\n");
+        std::fs::write(&json_path, json)
+            .unwrap_or_else(|err| panic!("failed to write EK_BENCH_JSON ({json_path}): {err}"));
+    }
 }
