@@ -43,10 +43,10 @@ jobs:
       - name: Sync FFI & test dependencies
         run: uv sync --extra dev --extra ffi --locked
 
-      - name: Build C ABI and Python extension
+      - name: Build C ABI and Python extension (release)
         run: |
-          cargo build -p event-kernel-capi --locked
-          uv run --no-sync maturin develop --manifest-path bindings/python/Cargo.toml --locked
+          cargo build -p event-kernel-capi --locked --release
+          uv run --no-sync maturin develop --release --manifest-path bindings/python/Cargo.toml --locked
 
       - name: Run Rust tests and capture log
         shell: bash
@@ -68,6 +68,9 @@ jobs:
           EK_BENCH_JSON: ${{ runner.temp }}/report/bench.json
         run: cargo bench --locked -p event-kernel-core --bench step_throughput
 
+      - name: Run Python boundary & native strategy benchmark (JSON)
+        run: uv run --no-sync python .github/scripts/bench_python.py --json-out "${RUNNER_TEMP}/report/py-bench.json"
+
       - name: Generate EK-TEST-002 report and Job Summary
         shell: bash
         run: |
@@ -81,6 +84,7 @@ jobs:
             --rust-log "${RUNNER_TEMP}/report/rust-test.log" \
             --pytest-xml "${RUNNER_TEMP}/report/pytest.xml" \
             --bench-json "${RUNNER_TEMP}/report/bench.json" \
+            --py-bench-json "${RUNNER_TEMP}/report/py-bench.json" \
             --baseline-json docs/test/baseline.json \
             --summary-out "$GITHUB_STEP_SUMMARY" \
             $UPDATE_BASELINE_FLAG
