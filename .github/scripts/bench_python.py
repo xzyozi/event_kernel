@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python 境界・ネイティブ Rust 戦略のスループット計測スクリプト（EK-TEST-002 用）。"""
+"""Python 境界・ネイティブ Rust 戦略の純粋 `run()` スループット計測スクリプト（EK-TEST-002 用）。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import statistics
 import time
 import tracemalloc
+from collections.abc import Callable
 from pathlib import Path
 
 import event_kernel as ek
@@ -19,19 +20,21 @@ def _bench_case(
     event_count: int,
     runs: int,
     threshold: float,
-    fn,
+    factory: Callable[[int], ek.Kernel | ek_fin.FinanceKernel],
 ) -> dict[str, object]:
     rates: list[float] = []
     elapsed_ms_list: list[float] = []
     peak_kb_list: list[float] = []
 
     for _ in range(runs):
-        tracemalloc.start()
-        t0 = time.perf_counter()
-        processed = fn(event_count)
-        dt = time.perf_counter() - t0
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
+        with factory(event_count) as kernel:
+            tracemalloc.start()
+            t0 = time.perf_counter()
+            res = kernel.run()
+            dt = time.perf_counter() - t0
+            _, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            processed = res.processed_event_count
         rates.append(processed / max(dt, 1e-9))
         elapsed_ms_list.append(dt * 1000.0)
         peak_kb_list.append(peak_bytes / 1024.0)
@@ -58,60 +61,50 @@ def _bench_case(
     }
 
 
-def _run_py_on_event(n: int) -> int:
+def _make_py_on_event(n: int) -> ek.Kernel:
     class _Strat:
         def on_event(self, _ctx: ek.StrategyContext, _ev: ek.EventRecordView) -> int:
             return 0
 
     ts = list(range(1, n + 1))
     cfg = ek.KernelConfig(history_ring_len=64, arena_size=256)
-    with ek.Kernel(cfg, [ek.InMemoryEventFeed(ts)], ek.NullEnvironment(), _Strat()) as k:
-        res = k.run()
-        return res.processed_event_count
+    return ek.Kernel(cfg, [ek.InMemoryEventFeed(ts)], ek.NullEnvironment(), _Strat())
 
 
-def _run_py_on_events_batch(n: int) -> int:
+def _make_py_on_events_batch(n: int) -> ek.Kernel:
     class _BatchStrat:
         def on_events(self, _ctx: ek.StrategyContext, _batch: ek.EventBatchView) -> int:
             return 0
 
     ts = list(range(1, n + 1))
     cfg = ek.KernelConfig(history_ring_len=64, arena_size=256, strategy_batch_size=256)
-    with ek.Kernel(
-        cfg, [ek.InMemoryEventFeed(ts)], ek.NullEnvironment(), _BatchStrat()
-    ) as k:
-        res = k.run()
-        return res.processed_event_count
+    return ek.Kernel(cfg, [ek.InMemoryEventFeed(ts)], ek.NullEnvironment(), _BatchStrat())
 
 
-def _run_native_noop(n: int) -> int:
+def _make_native_noop(n: int) -> ek.Kernel:
     ts = list(range(1, n + 1))
     cfg = ek.KernelConfig(history_ring_len=64, arena_size=256)
-    with ek.Kernel(
+    return ek.Kernel(
         cfg,
         [ek.InMemoryEventFeed(ts)],
         ek.NullEnvironment(),
         ek.NativeNoopStrategy(),
-    ) as k:
-        res = k.run()
-        return res.processed_event_count
+    )
 
 
-def _run_native_sma(n: int) -> int:
+def _make_native_sma(n: int) -> ek_fin.FinanceKernel:
     ts = list(range(1, n + 1))
     cfg = ek.KernelConfig(
         history_ring_len=64,
         arena_size=256,
         strategy_event_mask=ek.event_type_bit(ek_fin.MarketEventType.TICK),
     )
-    with ek_fin.FinanceKernel(
+    return ek_fin.FinanceKernel(
         cfg,
         [ek_fin.InMemoryMarketFeed(ts, stream_id=0, event_type=ek_fin.MarketEventType.TICK)],
         ek_fin.SimExecution(delay_ns=5, initial_cash=100_000),
         ek_fin.NativeSmaCrossStrategy(instrument_id=0, short_window=5, long_window=20),
-    ) as fk:
-        res = fk.run()
-        return res.processed_event_count
+    )
 
 
 def main() -> int:
@@ -122,10 +115,10 @@ def main() -> int:
 
     runs = max(args.runs, 3)
     cases = [
-        _bench_case("py:on_event", 20_000, runs, 50_000.0, _run_py_on_event),
-        _bench_case("py:on_events(batch=256)", 50_000, runs, 200_000.0, _run_py_on_events_batch),
-        _bench_case("py:NativeNoopStrategy", 200_000, runs, 1_000_000.0, _run_native_noop),
-        _bench_case("py:NativeSmaCrossStrategy", 200_000, runs, 1_000_000.0, _run_native_sma),
+        _bench_case("py:on_event", 20_000, runs, 50_000.0, _make_py_on_event),
+        _bench_case("py:on_events(batch=256)", 100_000, runs, 200_000.0, _make_py_on_events_batch),
+        _bench_case("py:NativeNoopStrategy", 1_000_000, runs, 5_000_000.0, _make_native_noop),
+        _bench_case("py:NativeSmaCrossStrategy", 1_000_000, runs, 5_000_000.0, _make_native_sma),
     ]
 
     payload = {

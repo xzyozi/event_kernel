@@ -5,9 +5,9 @@ document_number: "EK-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "1.7"
+version: "1.8"
 created_at: "2026-11-26"
-updated_at: "2026-12-06"
+updated_at: "2026-12-08"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Deterministic Event Kernelの受け入れ条件（AC-01〜AC-08）、FFI検証スパイク（V-01〜V-06）、詳細設計・データ構造・外部契約の機能テスト要件に対するテスト計画・基準機・実行結果・証跡を管理するため"
@@ -22,6 +22,7 @@ related_documents:
   - "EK-SETUP-001 環境構築手順書（相対パス: ../setup/EK-SETUP-001_環境構築手順書.md）"
   - "ADR-003 Python FFI境界方式の選定（相対パス: ../adr/003-python-ffi-boundary.md）"
   - "ADR-004 coreのメモリ確保方針（相対パス: ../adr/004-core-memory-allocation.md）"
+  - "EK-TEST-002 自動試験成績書（相対パス: ./EK-TEST-002_自動試験成績書.md）"
 ---
 
 # テスト計画・結果報告書
@@ -31,7 +32,7 @@ related_documents:
 
 ## 1. 目的・対象範囲
 
-- **目的**: Deterministic Event Kernel が要件定義書の受け入れ条件（`AC-01`〜`AC-08`）、非機能要件（`NFR-01`〜`NFR-05`）、ADR-003 の検証計画（`V-01`〜`V-06`）、および設計書の機能テスト要件（コア `TR-001`〜`TR-024`、外部契約 `TR-IF-001`〜`TR-IF-008`、DS 形式検査・原子書き込み）を満たすことを検証し、結果と証跡を記録する。
+- **目的**: Deterministic Event Kernel が要件定義書の受け入れ条件（`AC-01`〜`AC-08`）、非機能要件（`NFR-01`〜`NFR-05`）、ADR-003 の検証計画（`V-01`〜`V-06`）、および設計書の機能テスト要件（コア `TR-001`〜`TR-024`、外部契約 `TR-IF-001`〜`TR-IF-008`、DS 形式検査・原子書き込み）を満たすことを検証し、結果と証跡を記録する。なお、`develop` 上の継続的な自動テスト・性能計測（`step_throughput`・Python 境界ベンチマーク）の最新成績書は [EK-TEST-002 自動試験成績書](./EK-TEST-002_自動試験成績書.md) を参照する。
 - **テスト対象**:
   - `core` クレート（`event-kernel-core` / `ek_core`: イベントループ、論理クロック、マージキュー、履歴リング、State Arena / `StrategyArena`、アクションキュー、Xoshiro256++ PRNG、XXH3-64 / SHA-256 ハッシュ・トレース、スナップショット生成・復元）。
   - 永続化・形式検査（スナップショット / トレースのバイナリ形式検査、およびアダプタ実装後の原子書き込み・`run_id` 別一時ファイル清掃）。
@@ -199,3 +200,4 @@ related_documents:
 | Rev.1.5 | 2026-12-04 | xzyozi | イベント種別の範囲（応答 17〜31、名前のない観測・応答の保存・復元）と `NullEnvironment` の試験 `TC-028`（TR-029、TR-030）を追加した。PR #56 の CI で全件合格を確認した（`RUN-010`）。 |
 | Rev.1.6 | 2026-12-05 | xzyozi | Issue #57（`EnvironmentPort` / `on_observation`、`KernelConfig` 64B 化・`SNAPSHOT_FORMAT_MAJOR=3`、C ABI `1.0`）の全ワークスペース・FFI 契約検証（`RUN-011`）を追記した。 |
 | Rev.1.7 | 2026-12-06 | xzyozi | Issue #58（`finance/` クレート分離・`MarketKernel` ラッパ・`adapters` `parquet` feature 化・`bindings/python` `Fill` 共通化）の検証結果（`RUN-012`）を追記した。 |
+| Rev.1.8 | 2026-12-08 | xzyozi | 継続的な CI 自動集計結果の参照先として `EK-TEST-002_自動試験成績書.md` へのリンクを追記した（Issue #73）。 |
