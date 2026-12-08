@@ -131,26 +131,36 @@ def load_json_opt(path: Path | None) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def format_bench_table(bench: dict | None, baseline: dict | None) -> tuple[str, int, int, int]:
-    if not bench or not bench.get("cases"):
-        return ("_ベンチマーク結果はありません。_", 0, 0, 0)
-    threshold = float(bench.get("threshold_events_per_sec", 10_000_000))
+def format_bench_table(
+    bench: dict | None,
+    py_bench: dict | None,
+    baseline: dict | None,
+) -> tuple[str, int, int, int, list[dict]]:
+    rust_cases = bench.get("cases", []) if bench else []
+    py_cases = py_bench.get("cases", []) if py_bench else []
+    if not rust_cases and not py_cases:
+        return ("_ベンチマーク結果はありません。_", 0, 0, 0, [])
+
+    default_rust_threshold = float(bench.get("threshold_events_per_sec", 10_000_000)) if bench else 10_000_000.0
     base_map: dict[str, float] = {}
     if baseline and baseline.get("cases"):
         for c in baseline["cases"]:
             base_map[str(c["label"])] = float(c["median_events_per_sec"])
 
     lines = [
-        "| ケース | 閾値 (`NFR-03`) | 今回実測 (median) | 前回基準 | 前回比 | 決定論ハッシュ | 判定 |",
+        "| ケース | 閾値 | 今回実測 (median) | 前回基準 | 前回比 | 補足 (ハッシュ / Pythonピークメモリ) | 判定 |",
         "| :--- | :---: | :---: | :---: | :---: | :--- | :---: |",
     ]
     total = 0
     met = 0
     unmet = 0
-    for c in bench["cases"]:
+    combined: list[dict] = []
+
+    for c in [*rust_cases, *py_cases]:
         total += 1
         label = str(c["label"])
         val = float(c["median_events_per_sec"])
+        threshold = float(c.get("threshold_events_per_sec", default_rust_threshold))
         ok = bool(c.get("nfr_03_met", val >= threshold))
         if ok:
             met += 1
@@ -170,11 +180,17 @@ def format_bench_table(bench: dict | None, baseline: dict | None) -> tuple[str, 
             prev_str = "-"
             diff_str = "-"
 
-        last_hash = str(c.get("last_hash", "-"))
+        if "py_peak_kb" in c:
+            note = f"elapsed={c.get('median_elapsed_ms', '-')}ms, py_peak={c['py_peak_kb']}KB"
+        else:
+            note = f"`{c.get('last_hash', '-')}`"
+
         lines.append(
-            f"| `{label}` | `>= {threshold:,.0f} events/s` | **{val:,.0f} events/s** | {prev_str} | {diff_str} | `{last_hash}` | **{judge}** |"
+            f"| `{label}` | `>= {threshold:,.0f} events/s` | **{val:,.0f} events/s** | {prev_str} | {diff_str} | {note} | **{judge}** |"
         )
-    return ("\n".join(lines), total, met, unmet)
+        combined.append(c)
+
+    return ("\n".join(lines), total, met, unmet, combined)
 
 
 def format_rust_details(suites: list[RustSuiteSummary]) -> str:
@@ -235,6 +251,7 @@ def main() -> int:
     parser.add_argument("--rust-log", type=Path, default=None)
     parser.add_argument("--pytest-xml", type=Path, default=None)
     parser.add_argument("--bench-json", type=Path, default=None)
+    parser.add_argument("--py-bench-json", type=Path, default=None)
     parser.add_argument("--baseline-json", type=Path, default=None)
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--summary-out", type=Path, default=None)
@@ -245,9 +262,12 @@ def main() -> int:
     suites, r_pass, r_fail, r_ign = parse_rust_log(args.rust_log)
     py_cases, py_pass, py_fail, py_skip = parse_junit_xml(args.pytest_xml)
     bench = load_json_opt(args.bench_json)
+    py_bench = load_json_opt(args.py_bench_json)
     baseline = load_json_opt(args.baseline_json)
 
-    bench_table, b_total, b_met, b_unmet = format_bench_table(bench, baseline)
+    bench_table, b_total, b_met, b_unmet, combined_cases = format_bench_table(
+        bench, py_bench, baseline
+    )
 
     rust_total = r_pass + r_fail + r_ign
     py_total = py_pass + py_fail + py_skip
@@ -309,13 +329,15 @@ def main() -> int:
         with args.summary_out.open("a", encoding="utf-8") as fh:
             fh.write(content + "\n")
 
-    if args.update_baseline and args.baseline_json is not None and bench is not None and b_unmet == 0:
+    if args.update_baseline and args.baseline_json is not None and combined_cases and b_unmet == 0:
         args.baseline_json.parent.mkdir(parents=True, exist_ok=True)
         baseline_payload = {
             "updated_at": meta["RUN_TIMESTAMP"],
             "git_sha": meta["GIT_SHA"],
-            "threshold_events_per_sec": bench.get("threshold_events_per_sec", 10_000_000),
-            "cases": bench.get("cases", []),
+            "threshold_events_per_sec": bench.get("threshold_events_per_sec", 10_000_000)
+            if bench
+            else 10_000_000,
+            "cases": combined_cases,
         }
         args.baseline_json.write_text(
             json.dumps(baseline_payload, indent=2, ensure_ascii=False) + "\n",

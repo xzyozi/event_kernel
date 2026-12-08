@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-12-08 12:12:26 UTC / 2026-12-08 21:12:26 JST",
-  "git_sha": "bef7fa1a23d3",
+  "updated_at": "2026-12-08 12:14:39 UTC / 2026-12-08 21:14:39 JST",
+  "git_sha": "4d9378e2d867",
   "threshold_events_per_sec": 10000000,
   "cases": [
     {
       "label": "baseline",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 32043001.74,
+      "median_events_per_sec": 48386087.81,
       "nfr_03_met": true,
       "last_hash": "0x0000000000000000"
     },
@@ -15,7 +15,7 @@
       "label": "trace+xxh3(10k)",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 30770660.19,
+      "median_events_per_sec": 47883534.88,
       "nfr_03_met": true,
       "last_hash": "0xc245a0c173fb3f93"
     },
@@ -23,9 +23,53 @@
       "label": "2-stream+trace+xxh3(10k)",
       "events": 10000000,
       "runs": 5,
-      "median_events_per_sec": 29286399.99,
+      "median_events_per_sec": 46275716.58,
       "nfr_03_met": true,
       "last_hash": "0x6d2725eeb186117c"
+    },
+    {
+      "label": "py:on_event",
+      "events": 20000,
+      "runs": 3,
+      "median_events_per_sec": 370498.45,
+      "median_elapsed_ms": 53.98,
+      "py_peak_kb": 782.24,
+      "threshold_events_per_sec": 50000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:on_events(batch=256)",
+      "events": 50000,
+      "runs": 3,
+      "median_events_per_sec": 5005589.74,
+      "median_elapsed_ms": 9.99,
+      "py_peak_kb": 1959.07,
+      "threshold_events_per_sec": 200000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:NativeNoopStrategy",
+      "events": 200000,
+      "runs": 3,
+      "median_events_per_sec": 5652425.41,
+      "median_elapsed_ms": 35.38,
+      "py_peak_kb": 7805.98,
+      "threshold_events_per_sec": 1000000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
+    },
+    {
+      "label": "py:NativeSmaCrossStrategy",
+      "events": 200000,
+      "runs": 3,
+      "median_events_per_sec": 5441868.42,
+      "median_elapsed_ms": 36.75,
+      "py_peak_kb": 7806.46,
+      "threshold_events_per_sec": 1000000.0,
+      "nfr_03_met": true,
+      "last_hash": "-"
     }
   ]
 }
