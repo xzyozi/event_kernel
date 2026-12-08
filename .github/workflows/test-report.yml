@@ -1,0 +1,111 @@
+name: Test Report Generation
+
+on:
+  push:
+    branches: [ develop ]
+  pull_request:
+    branches: [ develop, main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: test-report-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  generate-report:
+    name: Generate Test & Benchmark Report
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sync FFI & test dependencies
+        run: uv sync --extra dev --extra ffi --locked
+
+      - name: Build C ABI and Python extension
+        run: |
+          cargo build -p event-kernel-capi --locked
+          uv run --no-sync maturin develop --manifest-path bindings/python/Cargo.toml --locked
+
+      - name: Run Rust tests and capture log
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/report"
+          set -o pipefail
+          {
+            cargo test --workspace --locked
+            cargo test -p event-kernel-adapters --all-features --locked
+          } | tee "${RUNNER_TEMP}/report/rust-test.log"
+
+      - name: Run Python tests with JUnit XML
+        run: |
+          mkdir -p "${RUNNER_TEMP}/report"
+          uv run --no-sync pytest bindings/python/tests -v --junitxml="${RUNNER_TEMP}/report/pytest.xml"
+
+      - name: Run step_throughput benchmark (JSON)
+        env:
+          EK_BENCH_JSON: ${{ runner.temp }}/report/bench.json
+        run: cargo bench --locked -p event-kernel-core --bench step_throughput
+
+      - name: Generate EK-TEST-002 report and Job Summary
+        shell: bash
+        run: |
+          UPDATE_BASELINE_FLAG=""
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_name }}" = "develop" ]; then
+            UPDATE_BASELINE_FLAG="--update-baseline"
+          fi
+          uv run --no-sync python .github/scripts/generate_test_report.py \
+            --template docs/test/TEMPLATE/test_report.template.md \
+            --output docs/test/EK-TEST-002_自動試験成績書.md \
+            --rust-log "${RUNNER_TEMP}/report/rust-test.log" \
+            --pytest-xml "${RUNNER_TEMP}/report/pytest.xml" \
+            --bench-json "${RUNNER_TEMP}/report/bench.json" \
+            --baseline-json docs/test/baseline.json \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            $UPDATE_BASELINE_FLAG
+
+      - name: Validate generated documentation
+        run: uv run --no-sync python .github/scripts/validate_docs.py docs README.md
+
+      - name: Upload test report artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-${{ github.sha }}
+          path: |
+            docs/test/EK-TEST-002_自動試験成績書.md
+            ${{ runner.temp }}/report/
+
+      - name: Commit updated report to develop
+        if: github.event_name == 'push' && github.ref_name == 'develop'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/test/EK-TEST-002_自動試験成績書.md docs/test/baseline.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(test): update automated test report EK-TEST-002 [skip ci]"
+          git push origin HEAD:develop
