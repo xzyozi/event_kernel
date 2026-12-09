@@ -20,6 +20,7 @@ where
     S: Strategy,
     T: TraceSink,
 {
+    #[inline(always)]
     pub(super) fn peek_next_source(&self) -> Result<Option<(Option<usize>, EventHeader)>, Failure> {
         let chosen_feed = match (self.merge.peek(), self.queue.peek_header()) {
             (None, None) => return Ok(None),
@@ -43,6 +44,7 @@ where
         Ok(Some((chosen_feed, header)))
     }
 
+    #[inline(always)]
     pub(super) fn emit_trace_record(
         &mut self,
         header: EventHeader,
@@ -123,6 +125,7 @@ where
         Ok(())
     }
 
+    #[inline(always)]
     pub(super) fn dispatch_port_and_history(
         &mut self,
         chosen_feed: Option<usize>,
@@ -193,6 +196,7 @@ where
     }
 
     /// 手順5〜7: `ExecutionPort`、履歴、戦略への配送。
+    #[inline(always)]
     pub(super) fn dispatch(
         &mut self,
         chosen_feed: Option<usize>,
@@ -247,6 +251,7 @@ where
     }
 
     /// 手順8: 選んだ外部フィードの先頭を補充し、今のイベントと比べて検証する。
+    #[inline(always)]
     pub(super) fn refill(&mut self, feed_idx: usize, current: EventHeader) -> Result<(), Failure> {
         let Some(feed) = self.feeds.get_mut(feed_idx) else {
             return Err((ERR_PANIC, 0));
