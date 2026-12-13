@@ -5,9 +5,9 @@ document_number: "EK-BD-001"
 document_role: "normative"
 ssot_scope: "system_architecture"
 status: "approved"
-version: "1.0"
+version: "1.1"
 created_at: "2026-11-24"
-updated_at: "2026-11-28"
+updated_at: "2026-12-09"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Deterministic Event Kernelの全体構造、コンポーネントの責務と依存方向、システム境界、横断的な方針を定め、詳細設計とFFI境界の実装のブレを防ぐため"
@@ -164,7 +164,7 @@ flowchart TD
 | C-011            | トレース出力                       | ステップごとに入力イベントID、現在時刻、状態ハッシュを出力する。                                                                                                                                                                                                                                                                                                                                               | C-001 / トレースの出力先                                                              | [EK-DD-001](./EK-DD-001_カーネルコア詳細設計書.md) |
 | C-012            | `core-capi`                        | C ABI の薄い変換層。`#[repr(C)]` の境界型、ポインタの検証、`catch_unwind` によるパニックの捕捉を担う。                                                                                                                                                                                                                                                                                                         | C-009 / C ABI                                                                         | [EK-IF-001](./EK-IF-001_IF仕様書.md)               |
 | C-013            | `bindings/python`                  | PyO3 による薄い変換層。コールバック、NumPy・Arrow（PyCapsule）の受け渡し、例外変換を担う。                                                                                                                                                                                                                                                                                                                     | C-009 / Python API                                                                    | [EK-IF-001](./EK-IF-001_IF仕様書.md)               |
-| C-014            | アダプタ層                         | データの読み込み（Parquet / CSV）、シミュレーション約定、スナップショットの保存先を、ポートの実装として提供する。                                                                                                                                                                                                                                                                                              | `core` のポート / ポートの実装                                                        | [EK-DD-001](./EK-DD-001_カーネルコア詳細設計書.md) |
+| C-014            | アダプタ層                         | データの読み込み（Parquet / CSV）、シミュレーション約定、何もしない環境（応答を使わない用途向けの `NullEnvironment`）、スナップショットの保存先を、ポートの実装として提供する。                                                                                                                                                                                                                                                                                              | `core` のポート / ポートの実装                                                        | [EK-DD-001](./EK-DD-001_カーネルコア詳細設計書.md) |
 | C-015            | 戦略層                             | ネイティブ戦略とPython戦略。同一のインターフェースで切り替える（FR-06-1）。                                                                                                                                                                                                                                                                                                                                    | C-010 / 戦略インターフェース                                                          | [EK-DD-001](./EK-DD-001_カーネルコア詳細設計書.md) |
 
 依存の循環はない。依存の向きは、境界層とアダプタ層が `core` に依存する一方向である。
@@ -330,3 +330,4 @@ stateDiagram-v2
 | Rev.0.9 | 2026-11-26 | xzyozi | DD と DS のマージに伴い、2.2節の関連詳細設計書の欄に、EK-DD-001 と EK-DS-001 へのリンクを記入した（作成時点では IF/API 仕様書は未作成）。                                                                                               |
 | Rev.0.10 | 2026-11-27 | xzyozi | `EK-IF-001` の取り込みに伴い、`related_documents`・C-012/C-013 のリンク・チェックリストを更新した。                                                                                                                                      |
 | Rev.1.0 | 2026-11-28 | xzyozi | `core`・`core-capi`・`adapters`・`bindings/python` 実装および `OPEN-06` / `TC-017` 確定を受け、`version: "1.0"`・`status: "approved"` を確定した。                                                                                       |
+| Rev.1.1 | 2026-12-09 | xzyozi | 2.2節のコンポーネント責務マッピング（C-014 アダプタ層）に、応答を使わない用途向けの `NullEnvironment` を追記した。                                                                                                                                                   |

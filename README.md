@@ -2,7 +2,7 @@
 
 決定論的リプレイと先読みバイアス（Look-ahead Bias）の構造的排除を両立させる、イベント駆動カーネル基盤です。
 
-- **リリース**: `v3.0.1`（汎用カーネル基盤と `finance/` クレート・`event_kernel.finance` ラッパの分離、C ABI `1.0`、ネイティブ Rust 戦略、スナップショット形式 v3.0。`v0.1.x` / `v0.2.x` のスナップショットは読み込めません）
+- **リリース**: `v3.0.2`（汎用カーネル基盤と `finance/` クレート・`event_kernel.finance` ラッパの分離、C ABI `1.0`、ネイティブ Rust 戦略、スナップショット形式 v3.0。`v0.1.x` / `v0.2.x` のスナップショットは読み込めません）
 - **言語構成**: Rust コア（`core/`、`#![no_std]` + `#![forbid(unsafe_code)]` + 初期化時のみ `alloc`）、C ABI（`core-capi/`）、外部ポートアダプタ（`adapters/`）、Python ホスト連携（`bindings/python/`、PyO3 + Arrow PyCapsule）
 
 ## リポジトリ構成

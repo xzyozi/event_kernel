@@ -5,9 +5,9 @@ document_number: "EK-TEST-001"
 document_role: "evidence"
 ssot_scope: "test_evidence"
 status: "approved"
-version: "1.8"
+version: "1.9"
 created_at: "2026-11-26"
-updated_at: "2026-12-08"
+updated_at: "2026-12-09"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "Deterministic Event Kernelの受け入れ条件（AC-01〜AC-08）、FFI検証スパイク（V-01〜V-06）、詳細設計・データ構造・外部契約の機能テスト要件に対するテスト計画・基準機・実行結果・証跡を管理するため"
@@ -151,6 +151,7 @@ related_documents:
 | RUN-010 | 2026-12-04 | xzyozi（GitHub Actions ubuntu-latest・windows-latest、PR #56 の head `c1b68a3`） | `Rust CI`（`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`check_core_attrs.py`、`cargo test --workspace --locked`、FFI・ヘッダ・wheel のゲート）、`Python CI`、`Validate docs`、`Validate Mermaid diagrams`、`CI` | 全 9 チェックが成功。`TC-028` の 10 件（`event_kinds.rs` 7件、`generic_events.rs` 3件）を含む全試験が合格。ローカル（Windows、Rust なし）では `validate_docs.py`（35件、エラー0）のみ実施 | Actions run: Rust CI `47282382133`、Python CI `47282382072`、Validate docs `47282382128`、Validate Mermaid diagrams `47282382165`、CI `47282382176` |
 | RUN-011 | 2026-12-05 | xzyozi（macOS ARM64 / ローカル） | `cbindgen` 差分検証、`validate_docs.py`、`check_core_attrs.py`、`cargo fmt`/`clippy`/`test --workspace --locked`、`cargo build -p event-kernel-capi --release`、`maturin develop`、`pytest`（18件）、`ruff`/`mypy` | Issue #57（`EnvironmentPort`/`on_observation`、`KernelConfig` 64B 汎用化、`SNAPSHOT_FORMAT_MAJOR=3`、C ABI `1.0`）を適用し、`v2` ヘッダ拒否・`env_state_max_bytes` 不一致検査を含め全ワークスペーステスト・Python 18件・文書検証 35件エラー0 合格 | Issue #57 対応 |
 | RUN-012 | 2026-12-06 | xzyozi（macOS ARM64 / ローカル） | `validate_docs.py`、`check_core_attrs.py`、`cargo fmt`/`clippy`/`test --workspace --locked`、`cargo test -p event-kernel-adapters --no-default-features`、`cargo bench --bench step_throughput`、`maturin develop`、`pytest`（18件）、`ruff`/`mypy` | Issue #58（`finance/` クレート新設、ゼロアロケーション標準ペイロード Codec/`BookUpdateView`、`MarketKernel` ラッパ、`adapters` の `parquet` feature 分離、`bindings/python` `Fill` 共通化）で全ワークスペーステスト・`finance_contract` 3件・`adapters --no-default-features`・Python 18件・文書検証 35件エラー0・`NFR-03` 合格 | Issue #58 対応 |
+| RUN-013 | 2026-12-09 | xzyozi（macOS ARM64 / ローカル） | `cargo bench --locked -p event-kernel-core --bench step_throughput`、`cargo fmt`/`clippy`/`test --workspace --locked`、`cargo test -p event-kernel-adapters --all-features`、`validate_docs.py`、`check_core_attrs.py` | Issue #77（`core/src/kernel/dispatch.rs` のホットパス 5 関数へ `#[inline(always)]` 付与）により `baseline` `45,551,572 → 51,284,152 events/s`（+12.59%）、`trace+xxh3(10k)` `47,861,928 → 50,879,749 events/s`、`2-stream+trace+xxh3(10k)` `45,433,603 → 49,181,588 events/s` を記録し決定論ハッシュ完全一致・全テスト合格を確認 | Issue #77 対応 |
 
 - **総合判定**: **合格（全テスト項目 Pass）**
 - **判定理由**: `core/`（56件）・`core-capi/`（2件）・`adapters/`（3件）・Python 契約テスト（7件）・Miri（15件）・GitHub Actions（Ubuntu/Windows CI・`bench.yml`・`miri.yml`・`audit.yml`）・および確定基準機（`OPEN-06`）上の `TC-017`（NFR-03 5倍以上）まですべて合格し、`EX-001`〜`EX-003` はすべて解除済みとなった。
@@ -201,3 +202,4 @@ related_documents:
 | Rev.1.6 | 2026-12-05 | xzyozi | Issue #57（`EnvironmentPort` / `on_observation`、`KernelConfig` 64B 化・`SNAPSHOT_FORMAT_MAJOR=3`、C ABI `1.0`）の全ワークスペース・FFI 契約検証（`RUN-011`）を追記した。 |
 | Rev.1.7 | 2026-12-06 | xzyozi | Issue #58（`finance/` クレート分離・`MarketKernel` ラッパ・`adapters` `parquet` feature 化・`bindings/python` `Fill` 共通化）の検証結果（`RUN-012`）を追記した。 |
 | Rev.1.8 | 2026-12-08 | xzyozi | 継続的な CI 自動集計結果の参照先として `EK-TEST-002_自動試験成績書.md` へのリンクを追記した（Issue #73）。 |
+| Rev.1.9 | 2026-12-09 | xzyozi | Issue #77（`core/src/kernel/dispatch.rs` の 5 関数への `#[inline(always)]` 付与による `step_throughput` 回復検証）の実測結果（`RUN-013`）を追記した。 |

@@ -5,9 +5,9 @@ document_number: "EK-IF-001"
 document_role: "normative"
 ssot_scope: "external_interface"
 status: "approved"
-version: "2.2"
+version: "2.3"
 created_at: "2026-11-26"
-updated_at: "2026-12-07"
+updated_at: "2026-12-09"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "core-capiのC ABI契約、bindings/pythonの公開Python API、Arrow PyCapsule結果出力形式とハッシュ契約、外部境界の寿命・例外変換規則を定義し、Rustコアと外部ホスト層の不整合を防ぐため"
@@ -181,7 +181,7 @@ flowchart LR
 | `timestamp_ns` | `int64_t`  |     0      |    必須    |  不可  | 論理発生時刻（ナノ秒）                          |
 | `sequence_id`  | `uint64_t` |     8      |    必須    |  不可  | ストリーム内の単調増加連番                      |
 | `stream_id`    | `uint32_t` |    16      |    必須    |  不可  | 外部フィード `0..0xFFFF_FEFF`、システム `0xFFFF_FF00..` |
-| `event_type`   | `uint16_t` |    20      |    必須    |  不可  | EK-DS-001 2.4節の値                             |
+| `event_type`   | `uint16_t` |    20      |    必須    |  不可  | EK-DS-001 2.4節の値（観測 1〜15、到達 16、応答 17〜31。名前のない値も有効） |
 | `flags`        | `uint16_t` |    22      |    必須    |  不可  | bit0 `SnapshotTrigger`, bit1 `EndOfStream`      |
 | `payload_idx`  | `uint64_t` |    24      |    必須    |  不可  | 入力側 SoA 配列添字（内部・保存時は `0` 扱い）  |
 
@@ -208,7 +208,7 @@ flowchart LR
 
 - **外部ポート vtable 契約**: すべて `user_data: void*` を第1引数に取り、C 関数戻り値（`0` 成功 / 負値失敗）を返す。各メソッド内部でパニックを起こしてはならない。
   - `EkFeedVTable`: `peek_next_timestamp`, `pop_next`, `position`, `validate_position`, `seek`。
-  - `EkEnvVTable`（旧 `EkExecVTable`）: `on_arrival`（引数に `EkPrng*` を含む）, `on_observation`（旧 `on_market_event`、引数に `EkPrng*` を含む）, `poll_result`（1件ずつバッファへ書き出し `bool` 出力を返す）, `capture_state`, `validate_state`, `restore_state`。
+  - `EkEnvVTable`（旧 `EkExecVTable`）: `on_arrival`（引数に `EkPrng*` を含む）, `on_observation`（旧 `on_market_event`、引数に `EkPrng*` を含む）, `poll_result`（1件ずつバッファへ書き出し `bool` 出力を返す。書き出す `event_type` は応答の 17〜31 で、範囲外は `ERR_PORT_FAILURE`）, `capture_state`, `validate_state`, `restore_state`。
   - `EkSnapVTable`: `store(user_data, blob_ptr, blob_len, logical_time_ns, event_count)`（`capture` 時に呼ぶ。`load` は `core` から呼ばずホスト層が管理する）。
   - `EkTraceVTable`: `write_header`, `write`（`trace_enabled == 1` のとき必須。`0` のときは NULL 可）。
   - `EkStrategyVTable`: `on_event`（単一イベント通知）および `on_events`（通常実行バッチ通知、`count` 件連続レコード。`NULL` 時は `on_event` へ順次フォールバック）。少なくとも一方を非 NULL とすること（C ABI バージョン `1.0`）。
@@ -237,7 +237,7 @@ flowchart LR
 | `ERR_SNAPSHOT_IO`          | -14   | `SnapshotPort::store` / `load` の保存・読込失敗 | 保存先・権限を確認（カーネル状態は不変）   |  条件付き  |
 | `ERR_PANIC`                | -99   | C 境界でのパニック捕捉（`Poisoned`）            | バグ報告、`restore` または `destroy`       |    不可    |
 
-- **`action_queue_capacity` の推奨サイジング（Issue #45 確定指針）**: アクションキューは `submit_action` が積む `ActionArrival` と `ExecutionPort` が返す結果（`OrderAck` / `Fill`）で共有し、結果用の自動予約枠は持たない。戦略側がキュー満杯（`ERR_QUEUE_FULL`）付近まで滞留させた状態で `poll_result` が結果を返すと `ERR_RESULT_OVERFLOW` で `Poisoned` になるため、初期化時は `最大同時滞留アクション数 + 1 回のステップで返り得る最大結果件数（分割約定・全建玉決済バースト等）` 以上を指定すること（Python `KernelConfig` でも同様）。
+- **`action_queue_capacity` の推奨サイジング（Issue #45 確定指針）**: アクションキューは `submit_action` が積む `ActionArrival` と `EnvironmentPort` が返す結果（応答 17〜31。`OrderAck`、`Fill` を含む）で共有し、結果用の自動予約枠は持たない。戦略側がキュー満杯（`ERR_QUEUE_FULL`）付近まで滞留させた状態で `poll_result` が結果を返すと `ERR_RESULT_OVERFLOW` で `Poisoned` になるため、初期化時は `最大同時滞留アクション数 + 1 回のステップで返り得る最大結果件数（分割約定・全建玉決済バースト等）` 以上を指定すること（Python `KernelConfig` でも同様）。
 
 ---
 
@@ -326,7 +326,7 @@ sequenceDiagram
 ### 4.3 契約（IF-ID: IF-003 Arrow ゼロコピー結果出力・ハッシュ契約）
 
 - **概要**: リプレイ実行で蓄積された約定履歴・資産推移・状態遷移ログを、Apache Arrow PyCapsule Interface（`__arrow_c_stream__` / `__arrow_c_array__`）を用いて Polars / PyArrow / NumPy へコピーなしで引き渡す（要件定義書 FR-06-2、ADR-003 5.1-5）。
-- **所有権移譲と蓄積の責務境界**: `core`（`v0.0.1`）自体は固定スキーマの約定・資産テーブルを内部保持せず（EK-DD-001 2.5節）、`OrderAck` / `Fill` は `ExecutionPort`・戦略へ通知する。そのため、Arrow 出力用の連続列バッファは境界層（`bindings/python` の結果シンク／戦略・`ExecutionPort` ラッパ）またはアダプタ側で蓄積し、リプレイ完了後（出力時）に所有権（`Arc` / `Box`）を Arrow `FFI_ArrowArray` の `private_data` へ移譲する。Python 側でオブジェクトが破棄されると Arrow `release` コールバックが呼ばれ、メモリが解放される。これによりコールバック中のビューと異なりライフタイムを無期限に維持できる。
+- **所有権移譲と蓄積の責務境界**: `core`（`v0.0.1`）自体は固定スキーマの約定・資産テーブルを内部保持せず（EK-DD-001 2.5節）、応答（17〜31。`OrderAck`、`Fill` を含む）は戦略へ通知する。そのため、Arrow 出力用の連続列バッファは境界層（`bindings/python` の結果シンク／戦略・`ExecutionPort` ラッパ）またはアダプタ側で蓄積し、リプレイ完了後（出力時）に所有権（`Arc` / `Box`）を Arrow `FFI_ArrowArray` の `private_data` へ移譲する。Python 側でオブジェクトが破棄されると Arrow `release` コールバックが呼ばれ、メモリが解放される。これによりコールバック中のビューと異なりライフタイムを無期限に維持できる。
 - **呼び出し条件**: ハンドルが `Ready` または `Finished` のときに呼び出せる。`Running` 中は `ReentrantError` で拒否する。
 
 #### 4.3.1 約定履歴（`fills`）Arrow スキーマ
@@ -444,3 +444,4 @@ sequenceDiagram
 | Rev.2.0 | 2026-12-05 | xzyozi | Issue #57（汎用化）：C ABI を `1.0` へ引き上げ（`EkKernelConfig` から `price_scale_exp`/`qty_scale_exp` 削除・`env_state_max_bytes` 改称、`EkEnvVTable`/`on_observation` 化）、Python `KernelConfig` を同期した（Python 側ポートは互換維持のため `on_observation`/`on_market_event` 双方を許容）。 |
 | Rev.2.1 | 2026-12-06 | xzyozi | Issue #59（Python 汎用・金融ラッパ分離）：汎用 `InMemoryEventFeed`・`NullEnvironment`・`Kernel.export_events()` を追加し、金融向け API を `event_kernel.finance`（`FinanceKernel`・`MarketEventType`・標準ペイロードヘルパ `encode_*`/`decode_*`）へ分離した。 |
 | Rev.2.2 | 2026-12-07 | xzyozi | Python 境界往復ゼロのネイティブ Rust 戦略（`NativeNoopStrategy`・`NativePeriodicStrategy`・`event_kernel.finance.NativeSmaCrossStrategy`）を `EK-IF-001` へ追加した。 |
+| Rev.2.3 | 2026-12-09 | xzyozi | 応答の範囲 17〜31 の反映漏れを直した。4.1節の `EkEventHeader.event_type` の値と `EkEnvVTable::poll_result` の `event_type` の範囲、`action_queue_capacity` の目安、Arrow 出力の責務境界の記述を、`OrderAck` / `Fill` だけを挙げた形から応答（17〜31）に改めた（`EK-DD-001` Rev.1.8）。 |
