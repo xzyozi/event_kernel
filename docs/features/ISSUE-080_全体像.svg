@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 374" width="960" height="374" role="img" aria-labelledby="t d" font-family="'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif">
+<title id="t">画面連携の全体像（構成図）</title>
+<desc id="d">画面スレッドの通知が、待つフィードと記録フィードを通ってカーネルに渡り、結果がチャネルで画面スレッドへ戻る。カーネルの状態は監視の経路で読む構成図</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555555"/></marker></defs>
+<rect x="0" y="0" width="960" height="374" fill="#ffffff"/>
+
+    <text font-size="13" font-weight="bold" fill="#666666" x="20" y="14">画面側のスレッド</text>
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="20" y="24" width="150" height="90" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="95" y="56" text-anchor="middle">画面</text>
+    <text font-size="12" fill="#555555" x="95" y="78" text-anchor="middle">操作・通知を受け取る</text>
+    <text font-size="12" fill="#555555" x="95" y="96" text-anchor="middle">結果を表示する</text>
+
+    <text font-size="13" font-weight="bold" fill="#666666" x="215" y="14">コアの外（アダプタ）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="215" y="24" width="240" height="130" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="335" y="50" text-anchor="middle">待つフィード（G-1a）</text>
+    <text font-size="12" fill="#555555" x="335" y="72" text-anchor="middle">チャネルで受け取り、届くまで待つ</text>
+    <text font-size="12" fill="#555555" x="335" y="89" text-anchor="middle">実時刻で時刻を付ける（G-2）</text>
+    <text font-size="12" fill="#555555" x="335" y="106" text-anchor="middle">無入力なら 10ms ごとに心拍を返す</text>
+    <text font-size="12" fill="#555555" x="335" y="123" text-anchor="middle">心拍に SnapshotTrigger を付ける</text>
+    <text font-size="12" fill="#555555" x="335" y="142" text-anchor="middle">検証済み</text>
+
+    <rect fill="#fff4e2" stroke="#e08a1e" x="215" y="190" width="240" height="84" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="335" y="216" text-anchor="middle">記録フィード（G-9）</text>
+    <text font-size="12" fill="#555555" x="335" y="238" text-anchor="middle">全入力と心拍を記録する</text>
+    <text font-size="12" fill="#555555" x="335" y="255" text-anchor="middle">再生で状態ハッシュが一致</text>
+    <text font-size="12" fill="#555555" x="335" y="270" text-anchor="middle">検証済み（本実装は未実装）</text>
+
+    <text font-size="13" font-weight="bold" fill="#666666" x="500" y="14">カーネル用のスレッド（G-10）</text>
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="500" y="24" width="230" height="176" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="615" y="52" text-anchor="middle">カーネル（コア）</text>
+    <text font-size="12" fill="#555555" x="615" y="76" text-anchor="middle">時刻順に処理する</text>
+    <text font-size="12" fill="#555555" x="615" y="94" text-anchor="middle">戦略が判断し、アクションを出す</text>
+    <text font-size="12" fill="#555555" x="615" y="112" text-anchor="middle">環境ポートが返却イベントを返す</text>
+    <text font-size="12" fill="#555555" x="615" y="130" text-anchor="middle">（種別 17〜31）</text>
+    <text font-size="12" fill="#555555" x="615" y="160" text-anchor="middle">実時刻は読まない</text>
+    <text font-size="12" fill="#555555" x="615" y="178" text-anchor="middle">変更なし</text>
+
+    <rect fill="#fff4e2" stroke="#e08a1e" x="500" y="215" width="230" height="60" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="615" y="237" text-anchor="middle">監視（G-12）</text>
+    <text font-size="12" fill="#555555" x="615" y="255" text-anchor="middle">トレースの共有値、run の分割で読む</text>
+    <text font-size="12" fill="#555555" x="615" y="270" text-anchor="middle">検証済み</text>
+
+    <text font-size="13" font-weight="bold" fill="#666666" x="775" y="14">コアの外（アダプタ）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="775" y="24" width="165" height="130" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="857" y="52" text-anchor="middle">結果の送り返し</text>
+    <text font-size="12" fill="#555555" x="857" y="76" text-anchor="middle">戦略や環境ポートから</text>
+    <text font-size="12" fill="#555555" x="857" y="93" text-anchor="middle">チャネルで画面側へ</text>
+    <text font-size="12" fill="#555555" x="857" y="112" text-anchor="middle">番号だけを載せる（G-4）</text>
+    <text font-size="12" fill="#555555" x="857" y="142" text-anchor="middle">検証済み</text>
+
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M170,69 L213,69" />
+    <text font-size="12" fill="#333333" x="192" y="60" text-anchor="middle">通知</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M455,89 L498,89" />
+    <text font-size="12" fill="#333333" x="477" y="80" text-anchor="middle">観測</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M730,89 L773,89" />
+    <text font-size="12" fill="#333333" x="752" y="80" text-anchor="middle">結果</text>
+    <path stroke="#c0392b" stroke-width="1.8" stroke-dasharray="6 4" fill="none" marker-end="url(#arrow)" d="M335,154 L335,188" />
+    <text font-size="12" fill="#333333" x="345" y="176" text-anchor="start">全入力を記録</text>
+    <path stroke="#c0392b" stroke-width="1.8" stroke-dasharray="6 4" fill="none" marker-end="url(#arrow)" d="M455,232 L470,232 L470,185 L498,185" />
+    <text font-size="12" fill="#333333" x="474" y="176" text-anchor="start">再生</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M615,200 L615,213" />
+    <path stroke="#2e9e5b" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M857,154 L857,306 L95,306 L95,116" />
+    <text font-size="12" fill="#333333" x="480" y="298" text-anchor="middle">結果を画面へ（チャネル）</text>
+  <rect x="20" y="344" width="14" height="14" rx="2" fill="#e6f4ea" stroke="#2e9e5b"/><text x="42" y="356" font-size="12" fill="#333333">すでにある（変更なし）</text><rect x="200" y="344" width="14" height="14" rx="2" fill="#fff4e2" stroke="#e08a1e"/><text x="222" y="356" font-size="12" fill="#333333">作る（検証済み）</text><rect x="344" y="344" width="14" height="14" rx="2" fill="#fdecea" stroke="#c0392b"/><text x="366" y="356" font-size="12" fill="#333333">作る（未検証）</text><line x1="476" y1="351" x2="492" y2="351" stroke="#c0392b" stroke-width="1.8" stroke-dasharray="4 3"/><text x="498" y="356" font-size="12" fill="#333333">赤の破線: 記録と再生の経路（検証済み）</text></svg>

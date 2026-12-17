@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 354" width="960" height="354" role="img" aria-labelledby="t d" font-family="'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif">
+<title id="t">カーネルの状態遷移</title>
+<desc id="d">Ready、Running、Finished、Poisoned の状態遷移図。待つフィードでは入力を待つ間も Running のまま。終了状態から restore しても続きは処理されない</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555555"/></marker></defs>
+<rect x="0" y="0" width="960" height="354" fill="#ffffff"/>
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="40" y="105" width="150" height="70" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="115" y="135" text-anchor="middle">Ready</text>
+    <text font-size="12" fill="#555555" x="115" y="155" text-anchor="middle">run / step を受け付ける</text>
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="330" y="85" width="270" height="110" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="465" y="112" text-anchor="middle">Running</text>
+    <text font-size="12" fill="#555555" x="465" y="134" text-anchor="middle">イベントの処理中。待つフィードが</text>
+    <text font-size="12" fill="#555555" x="465" y="150" text-anchor="middle">入力を待っている間も、ここ</text>
+    <text font-size="12" fill="#555555" x="465" y="170" text-anchor="middle">（外からは、読み取りも操作も不可）</text>
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="750" y="30" width="190" height="64" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="845" y="58" text-anchor="middle">Finished</text>
+    <text font-size="12" fill="#555555" x="845" y="78" text-anchor="middle">入力が尽きた（終端）</text>
+    <rect fill="#fdecea" stroke="#c0392b" x="750" y="196" width="190" height="64" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="845" y="224" text-anchor="middle">Poisoned</text>
+    <text font-size="12" fill="#555555" x="845" y="244" text-anchor="middle">致命的エラー。以後は拒否</text>
+
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M190,128 L328,128" />
+    <text font-size="12" fill="#333333" x="259" y="120" text-anchor="middle">run を呼ぶ</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M328,160 L192,160" />
+    <text font-size="12" fill="#333333" x="259" y="178" text-anchor="middle">run が戻る</text>
+    <text font-size="12" fill="#555555" x="240" y="193" text-anchor="middle">（上限・SnapshotTrigger）</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M600,112 L748,70" />
+    <text font-size="12" fill="#333333" x="690" y="76" text-anchor="end">フィードが「なし」</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M600,170 L748,228" />
+    <text font-size="12" fill="#333333" x="640" y="222" text-anchor="middle">時刻が戻るなど</text>
+    <path stroke="#c0392b" stroke-width="1.8" stroke-dasharray="6 4" fill="none" marker-end="url(#arrow)" d="M750,50 L115,50 L115,103" />
+    <text font-size="12" fill="#333333" x="430" y="42" text-anchor="middle">restore で Ready に戻せるが、足した入力の続きは処理されない（G-1b）</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M750,238 L115,238 L115,177" />
+    <text font-size="12" fill="#333333" x="430" y="256" text-anchor="middle">restore（成功したとき。Poisoned も解除）</text>
+    <text font-size="12" fill="#555555" x="480" y="290" text-anchor="middle">Running 中は step・run・capture・restore がすべて ERR_REENTRANT（設計書 4.2節の遷移表）</text>
+  <rect x="20" y="324" width="14" height="14" rx="2" fill="#e6f4ea" stroke="#2e9e5b"/><text x="42" y="336" font-size="12" fill="#333333">待つフィードが常駐する状態</text><rect x="224" y="324" width="14" height="14" rx="2" fill="#fdecea" stroke="#c0392b"/><text x="246" y="336" font-size="12" fill="#333333">異常終了</text><line x1="320" y1="331" x2="336" y2="331" stroke="#c0392b" stroke-width="1.8" stroke-dasharray="4 3"/><text x="342" y="336" font-size="12" fill="#333333">赤の破線: 試した結果、使えなかった経路</text></svg>

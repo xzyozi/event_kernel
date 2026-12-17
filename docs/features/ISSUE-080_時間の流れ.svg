@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 394" width="960" height="394" role="img" aria-labelledby="t d" font-family="'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif">
+<title id="t">時間の流れ（心拍と監視）</title>
+<desc id="d">入力、待つフィードの心拍、カーネルの実行、監視の読み出しを、ミリ秒の時間軸で並べた図</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555555"/></marker></defs>
+<rect x="0" y="0" width="960" height="394" fill="#ffffff"/>
+    <text font-size="12" fill="#555555" x="20" y="64">画面の入力</text>
+    <text font-size="12" fill="#555555" x="20" y="134">待つフィード</text>
+    <text font-size="12" fill="#555555" x="20" y="204">カーネル（run）</text>
+    <text font-size="12" fill="#555555" x="20" y="274">監視</text>
+    <path d="M130,64 L940,64 M130,134 L940,134 M130,204 L940,204 M130,274 L940,274" stroke="#e3e7ef" stroke-width="1" fill="none" />
+    <path d="M140,312 L940,312" stroke="#8a94a6" stroke-width="1.5" fill="none" />
+    <path d="M140,306 L140,318 M240,306 L240,318 M340,306 L340,318 M440,306 L440,318 M540,306 L540,318 M640,306 L640,318 M740,306 L740,318 M840,306 L840,318 M940,306 L940,318" stroke="#8a94a6" stroke-width="1.5" fill="none" />
+    <text font-size="12" fill="#555555" x="140" y="334" text-anchor="middle">0</text>
+    <text font-size="12" fill="#555555" x="240" y="334" text-anchor="middle">10</text>
+    <text font-size="12" fill="#555555" x="340" y="334" text-anchor="middle">20</text>
+    <text font-size="12" fill="#555555" x="440" y="334" text-anchor="middle">30</text>
+    <text font-size="12" fill="#555555" x="540" y="334" text-anchor="middle">40</text>
+    <text font-size="12" fill="#555555" x="640" y="334" text-anchor="middle">50</text>
+    <text font-size="12" fill="#555555" x="740" y="334" text-anchor="middle">60</text>
+    <text font-size="12" fill="#555555" x="840" y="334" text-anchor="middle">70</text>
+    <text font-size="12" fill="#555555" x="936" y="334" text-anchor="end">ms</text>
+
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="153" y="53" width="14" height="22" rx="3" />
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="173" y="53" width="14" height="22" rx="3" />
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="193" y="53" width="14" height="22" rx="3" />
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="653" y="53" width="14" height="22" rx="3" />
+    <text font-size="12" fill="#555555" x="180" y="44" text-anchor="middle">通知 3 件</text>
+    <text font-size="12" fill="#555555" x="660" y="44" text-anchor="middle">通知</text>
+
+    <rect fill="#fff4e2" stroke="#e08a1e" x="153" y="123" width="14" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="173" y="123" width="14" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="193" y="123" width="14" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="653" y="123" width="14" height="22" rx="3" />
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="214" y="129" width="78" height="10" rx="3" />
+    <text font-size="12" fill="#555555" x="253" y="120" text-anchor="middle">待つ（10ms）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="292" y="122" width="16" height="24" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="392" y="122" width="16" height="24" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="492" y="122" width="16" height="24" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="592" y="122" width="16" height="24" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="752" y="122" width="16" height="24" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="852" y="122" width="16" height="24" rx="3" />
+    <text font-size="12" fill="#555555" x="450" y="112" text-anchor="middle">心拍（10ms ごと。SnapshotTrigger 付き）</text>
+
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="153" y="193" width="14" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="173" y="193" width="14" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="193" y="193" width="14" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="653" y="193" width="14" height="22" rx="3" />
+    <rect fill="#fdecea" stroke="#c0392b" x="372" y="193" width="14" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="392" y="193" width="16" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="292" y="193" width="16" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="492" y="193" width="16" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="592" y="193" width="16" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="752" y="193" width="16" height="22" rx="3" />
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="852" y="193" width="16" height="22" rx="3" />
+    <text font-size="12" fill="#555555" x="312" y="172" text-anchor="start">run が戻る</text>
+    <text font-size="12" fill="#555555" x="392" y="232" text-anchor="end">遅延（推測）</text>
+
+    <rect fill="#fff4e2" stroke="#e08a1e" x="292" y="263" width="16" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="392" y="263" width="16" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="492" y="263" width="16" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="592" y="263" width="16" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="752" y="263" width="16" height="22" rx="3" />
+    <rect fill="#fff4e2" stroke="#e08a1e" x="852" y="263" width="16" height="22" rx="3" />
+    <text font-size="12" fill="#555555" x="300" y="298" text-anchor="middle">状態を読む</text>
+    <text font-size="12" fill="#555555" x="600" y="298" text-anchor="middle">ハッシュも読む（数回に1回）</text>
+
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M160,75 L160,121" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M160,147 L160,191" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M300,146 L300,191" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M300,216 L300,261" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M400,216 L400,261" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M500,216 L500,261" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M600,216 L600,261" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M760,216 L760,261" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M860,216 L860,261" />
+  <rect x="20" y="364" width="14" height="14" rx="2" fill="#eef2fa" stroke="#c9d1e0"/><text x="42" y="376" font-size="12" fill="#333333">画面の入力・待機</text><rect x="164" y="364" width="14" height="14" rx="2" fill="#fff4e2" stroke="#e08a1e"/><text x="186" y="376" font-size="12" fill="#333333">フィード・監視（作る）</text><rect x="344" y="364" width="14" height="14" rx="2" fill="#e6f4ea" stroke="#2e9e5b"/><text x="366" y="376" font-size="12" fill="#333333">カーネルの処理</text><rect x="476" y="364" width="14" height="14" rx="2" fill="#fdecea" stroke="#c0392b"/><text x="498" y="376" font-size="12" fill="#333333">推測・未検証</text></svg>
