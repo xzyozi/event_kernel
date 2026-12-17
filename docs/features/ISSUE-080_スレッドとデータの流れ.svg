@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 474" width="960" height="474" role="img" aria-labelledby="t d" font-family="'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif">
+<title id="t">スレッドとデータの流れ</title>
+<desc id="d">画面スレッドとカーネル用スレッドの間を入力チャネルと結果チャネルがつなぎ、監視が共有の値と run の戻りの報告でカーネルの状態を読む図</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555555"/></marker></defs>
+<rect x="0" y="0" width="960" height="474" fill="#ffffff"/>
+    <rect x="10" y="22" width="940" height="96" rx="8" style="fill:#f7f9fd;stroke:#c9d1e0;stroke-dasharray:4 3" />
+    <text font-size="13" font-weight="bold" fill="#666666" x="20" y="38">画面側のスレッド</text>
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="40" y="50" width="200" height="56" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="140" y="74" text-anchor="middle">画面</text>
+    <text font-size="12" fill="#555555" x="140" y="94" text-anchor="middle">操作を通知にする・結果を表示する</text>
+    <rect fill="#e8eef8" stroke="#1a3a6b" x="725" y="50" width="200" height="56" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="825" y="74" text-anchor="middle">結果の受け取り</text>
+    <text font-size="12" fill="#555555" x="825" y="94" text-anchor="middle">チャネルから読んで表示に渡す</text>
+
+    <rect fill="#fff4e2" stroke="#e08a1e" x="40" y="126" width="200" height="24" rx="12" />
+    <text font-size="12" fill="#555555" x="140" y="143" text-anchor="middle">入力チャネル</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="725" y="126" width="200" height="24" rx="12" />
+    <text font-size="12" fill="#555555" x="825" y="143" text-anchor="middle">結果チャネル</text>
+
+    <rect x="10" y="158" width="940" height="162" rx="8" style="fill:#f7f9fd;stroke:#c9d1e0;stroke-dasharray:4 3" />
+    <text font-size="13" font-weight="bold" fill="#666666" x="265" y="174">カーネル用のスレッド（1つのカーネルは、単一スレッドで動く）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="40" y="188" width="200" height="82" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="140" y="210" text-anchor="middle">待つフィード</text>
+    <text font-size="12" fill="#555555" x="140" y="229" text-anchor="middle">届くまで待つ・実時刻を付ける</text>
+    <text font-size="12" fill="#555555" x="140" y="245" text-anchor="middle">無入力なら 10ms ごとに心拍</text>
+    <text font-size="12" fill="#555555" x="140" y="261" text-anchor="middle">（SnapshotTrigger 付き）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="265" y="188" width="150" height="82" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="340" y="210" text-anchor="middle">記録フィード</text>
+    <text font-size="12" fill="#555555" x="340" y="229" text-anchor="middle">全入力と心拍を</text>
+    <text font-size="12" fill="#555555" x="340" y="245" text-anchor="middle">記録する（G-9）</text>
+    <rect fill="#e6f4ea" stroke="#2e9e5b" x="440" y="188" width="260" height="82" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="570" y="210" text-anchor="middle">カーネル（コア）</text>
+    <text font-size="12" fill="#555555" x="570" y="229" text-anchor="middle">戦略 → アクション → 環境ポート</text>
+    <text font-size="12" fill="#555555" x="570" y="245" text-anchor="middle">→ 返却イベント（17〜31）→ 戦略</text>
+    <text font-size="12" fill="#555555" x="570" y="261" text-anchor="middle">変更なし</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="725" y="188" width="200" height="82" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="825" y="210" text-anchor="middle">結果の送り返し</text>
+    <text font-size="12" fill="#555555" x="825" y="229" text-anchor="middle">戦略・環境ポートから</text>
+    <text font-size="12" fill="#555555" x="825" y="245" text-anchor="middle">結果チャネルへ送る</text>
+    <text font-size="12" fill="#555555" x="825" y="261" text-anchor="middle">番号だけを載せる（G-4）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="440" y="278" width="200" height="36" rx="8" />
+    <text font-size="12" fill="#555555" x="540" y="300" text-anchor="middle">トレース出力（共有の値を書く）</text>
+
+    <rect x="10" y="330" width="940" height="92" rx="8" style="fill:#f7f9fd;stroke:#c9d1e0;stroke-dasharray:4 3" />
+    <text font-size="13" font-weight="bold" fill="#666666" x="20" y="346">監視（ホスト層。カーネルの外）</text>
+    <rect fill="#fff4e2" stroke="#e08a1e" x="380" y="360" width="320" height="52" rx="8" />
+    <text font-size="15" font-weight="bold" fill="#222222" x="540" y="380" text-anchor="middle">監視（G-12）</text>
+    <text font-size="12" fill="#555555" x="540" y="398" text-anchor="middle">共有の値を読む ／ run の戻りで状態を読む</text>
+
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M140,106 L140,124" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M140,150 L140,186" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M240,229 L263,229" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M415,229 L438,229" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M700,229 L723,229" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M825,186 L825,152" />
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M825,124 L825,108" />
+    <text font-size="12" fill="#333333" x="150" y="122" text-anchor="start">通知</text>
+    <text font-size="12" fill="#333333" x="835" y="170" text-anchor="start">結果</text>
+    <path stroke="#8a94a6" stroke-width="1.8" fill="none" marker-end="url(#arrow)" d="M530,314 L530,358" />
+    <text font-size="12" fill="#333333" x="538" y="342" text-anchor="start">共有の値（外から読める）</text>
+    <path stroke="#c0392b" stroke-width="1.8" stroke-dasharray="6 4" fill="none" marker-end="url(#arrow)" d="M670,270 L670,300 L740,300 L740,386 L702,386" />
+    <text font-size="12" fill="#333333" x="748" y="346" text-anchor="start">run の戻りで</text>
+    <text font-size="12" fill="#333333" x="748" y="362" text-anchor="start">状態を報告</text>
+  <rect x="20" y="444" width="14" height="14" rx="2" fill="#eef2fa" stroke="#c9d1e0"/><text x="42" y="456" font-size="12" fill="#333333">画面側（対象外）</text><rect x="164" y="444" width="14" height="14" rx="2" fill="#fff4e2" stroke="#e08a1e"/><text x="186" y="456" font-size="12" fill="#333333">作る（検証済み）</text><rect x="308" y="444" width="14" height="14" rx="2" fill="#e6f4ea" stroke="#2e9e5b"/><text x="330" y="456" font-size="12" fill="#333333">すでにある（変更なし）</text><line x1="488" y1="451" x2="504" y2="451" stroke="#c0392b" stroke-width="1.8" stroke-dasharray="4 3"/><text x="510" y="456" font-size="12" fill="#333333">赤の破線: run が戻るたびの報告</text></svg>
