@@ -7,7 +7,7 @@ ssot_scope: "test_evidence"
 status: "approved"
 version: "1.0"
 created_at: "2026-12-08"
-updated_at: "2026-12-17"
+updated_at: "2026-12-19"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "CI（およびローカル統合実行）で計測した Rust / Python テスト結果と step_throughput 性能実測値・前回比を自動集計し、転記漏れゼロの試験成績書として記録するため"
@@ -28,9 +28,9 @@ related_documents:
 | 項目 | 値 |
 | :--- | :--- |
 | **総合判定** | **PASS** |
-| **実行日時 (UTC / JST)** | `2026-12-17 00:11:52 UTC / 2026-12-17 09:11:52 JST` |
+| **実行日時 (UTC / JST)** | `2026-12-18 23:50:12 UTC / 2026-12-19 08:50:12 JST` |
 | **対象ブランチ / タグ** | `develop` |
-| **対象リビジョン** | `e084bf81e128` |
+| **対象リビジョン** | `7ebdc087fa2c` |
 | **実行環境 (OS / CPU)** | `Linux 7.0.0-1021-aws (x86_64), 4 vCPU` |
 | **ツールチェーン** | `rustc 1.97.1 (8bab26f4f 2026-07-14) / Python 3.12.16` |
 
@@ -50,13 +50,13 @@ related_documents:
 
 | ケース | 閾値 | 今回実測 (median) | 前回基準 | 前回比 | 補足 (ハッシュ / Pythonピークメモリ) | 判定 |
 | :--- | :---: | :---: | :---: | :---: | :--- | :---: |
-| `baseline` | `>= 10,000,000 events/s` | **31,223,770 events/s** | 31,227,178 events/s | -0.01% | `0x0000000000000000` | **PASS** |
-| `trace+xxh3(10k)` | `>= 10,000,000 events/s` | **30,058,695 events/s** | 30,759,148 events/s | -2.28% | `0xc245a0c173fb3f93` | **PASS** |
-| `2-stream+trace+xxh3(10k)` | `>= 10,000,000 events/s` | **30,874,012 events/s** | 28,619,397 events/s | +7.88% | `0x6d2725eeb186117c` | **PASS** |
-| `py:on_event` | `>= 50,000 events/s` | **305,084 events/s** | 220,896 events/s | +38.11% | elapsed=65.56ms, py_peak=1.39KB | **PASS** |
-| `py:on_events(batch=256)` | `>= 200,000 events/s` | **19,152,476 events/s** | 14,253,485 events/s | +34.37% | elapsed=5.22ms, py_peak=11.01KB | **PASS** |
-| `py:NativeNoopStrategy` | `>= 5,000,000 events/s` | **23,251,907 events/s** | 16,572,270 events/s | +40.31% | elapsed=43.01ms, py_peak=0.05KB | **PASS** |
-| `py:NativeSmaCrossStrategy` | `>= 5,000,000 events/s` | **16,139,686 events/s** | 12,032,565 events/s | +34.13% | elapsed=61.96ms, py_peak=0.05KB | **PASS** |
+| `baseline` | `>= 10,000,000 events/s` | **31,474,025 events/s** | 31,223,770 events/s | +0.80% | `0x0000000000000000` | **PASS** |
+| `trace+xxh3(10k)` | `>= 10,000,000 events/s` | **30,191,233 events/s** | 30,058,695 events/s | +0.44% | `0xc245a0c173fb3f93` | **PASS** |
+| `2-stream+trace+xxh3(10k)` | `>= 10,000,000 events/s` | **30,146,375 events/s** | 30,874,012 events/s | -2.36% | `0x6d2725eeb186117c` | **PASS** |
+| `py:on_event` | `>= 50,000 events/s` | **295,859 events/s** | 305,084 events/s | -3.02% | elapsed=67.6ms, py_peak=1.82KB | **PASS** |
+| `py:on_events(batch=256)` | `>= 200,000 events/s` | **18,922,561 events/s** | 19,152,476 events/s | -1.20% | elapsed=5.28ms, py_peak=4.17KB | **PASS** |
+| `py:NativeNoopStrategy` | `>= 5,000,000 events/s` | **23,395,959 events/s** | 23,251,907 events/s | +0.62% | elapsed=42.74ms, py_peak=0.05KB | **PASS** |
+| `py:NativeSmaCrossStrategy` | `>= 5,000,000 events/s` | **15,884,429 events/s** | 16,139,686 events/s | -1.58% | elapsed=62.95ms, py_peak=0.05KB | **PASS** |
 
 ---
 
@@ -105,24 +105,24 @@ related_documents:
 | :--- | :---: | :---: |
 | `bindings.python.tests.test_ffi_contract::test_tc018_tc019_capi_abi_version_layout_and_null_guards` | 0.001 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_tc020_v01_single_and_batch_callback_paths` | 0.001 | **PASSED** |
-| `bindings.python.tests.test_ffi_contract::test_tc021_v02_arrow_pycapsule_zero_copy_release_and_digest` | 0.016 | **PASSED** |
+| `bindings.python.tests.test_ffi_contract::test_tc021_v02_arrow_pycapsule_zero_copy_release_and_digest` | 0.018 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_tc022_v03_capi_and_python_pyo3_state_digest_parity` | 0.001 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_tc023_v04_v06_exception_panic_poison_and_restore_recovery` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_tc025_v05_qg013_view_guard_lifetime_invalidation` | 0.000 | **PASSED** |
-| `bindings.python.tests.test_ffi_contract::test_tc016_python_disk_snapshot_and_trace_adapters` | 0.033 | **PASSED** |
-| `bindings.python.tests.test_ffi_contract::test_export_equity_values_custom_exec_and_failure_exclusion` | 0.001 | **PASSED** |
+| `bindings.python.tests.test_ffi_contract::test_tc016_python_disk_snapshot_and_trace_adapters` | 0.039 | **PASSED** |
+| `bindings.python.tests.test_ffi_contract::test_export_equity_values_custom_exec_and_failure_exclusion` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[-1]` | 0.000 | **PASSED** |
-| `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[err]` | 0.001 | **PASSED** |
+| `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[err]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[1.5]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[None]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[True]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[False]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_strategy_rejects_non_integer_and_bool_returns[1099511627776]` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_python_port_exceptions_preserve_cause` | 0.000 | **PASSED** |
-| `bindings.python.tests.test_ffi_contract::test_python_batch_execution_subscription_mask_and_snapshot_v2` | 0.014 | **PASSED** |
+| `bindings.python.tests.test_ffi_contract::test_python_batch_execution_subscription_mask_and_snapshot_v2` | 0.015 | **PASSED** |
 | `bindings.python.tests.test_ffi_contract::test_e2e_python_multifeed_std_payload_batch_mask_arrow_and_snapshot_v2` | 0.003 | **PASSED** |
 | `bindings.python.tests.test_finance_wrapper::test_generic_kernel_with_null_environment` | 0.000 | **PASSED** |
-| `bindings.python.tests.test_finance_wrapper::test_generic_kernel_export_events_zero_copy_arrow` | 0.009 | **PASSED** |
+| `bindings.python.tests.test_finance_wrapper::test_generic_kernel_export_events_zero_copy_arrow` | 0.010 | **PASSED** |
 | `bindings.python.tests.test_finance_wrapper::test_finance_kernel_and_payload_codecs` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_native_strategy::test_native_noop_and_periodic_strategies_with_generic_kernel` | 0.000 | **PASSED** |
 | `bindings.python.tests.test_native_strategy::test_native_sma_cross_strategy_parity_with_python_reference` | 0.000 | **PASSED** |
