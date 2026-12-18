@@ -5,9 +5,9 @@ document_number: "EK-DD-001"
 document_role: "normative"
 ssot_scope: "module_behavior"
 status: "approved"
-version: "1.8"
+version: "1.9"
 created_at: "2026-11-25"
-updated_at: "2026-12-09"
+updated_at: "2026-12-19"
 author: "xzyozi"
 owner: "xzyozi"
 purpose: "カーネルコア（core）のハンドル操作、イベントループ、ポートと戦略の呼び出し契約、状態遷移、エラーコード、機能テスト要件を定義し、実装と境界層の不整合を防ぐため"
@@ -115,7 +115,7 @@ related_documents:
 - **事後条件**: 次のいずれかで終了する。終了コードで区別する。
   - `STEP_FINISHED`: 入力が尽きた。
   - `RUN_LIMIT_REACHED`: `max_events` 個のイベントを処理した。
-  - `RUN_SNAPSHOT_REQUESTED`: `SnapshotTrigger` フラグ付きのイベントを処理した（同一イベントで `max_events` にも達した場合は `RUN_SNAPSHOT_REQUESTED` を優先する）。呼び出し側は `capture` を呼べる。
+  - `RUN_SNAPSHOT_REQUESTED`: `SnapshotTrigger` フラグ付きのイベントを処理した（同一イベントで `max_events` にも達した場合は `RUN_SNAPSHOT_REQUESTED` を優先する）。呼び出し側は `capture` を呼べるほか、`SnapshotTrigger` / `RUN_SNAPSHOT_REQUESTED` をスナップショット取得以外の汎用的な `run` 中断トリガー（ハートビート・進捗通知・制御返却等）として利用してもよい。
   - エラーコード: 最初のエラーで停止する。
 - **タイムアウト / キャンセル**: `max_events` が上限になる。
 
@@ -340,7 +340,7 @@ related_documents:
 - **通常実行バッチ契約（Issue #43 案A・ハイブリッド方式）**:
   - `strategy_batch_size == 1`（既定）時は 1 イベントごとに `on_event` を呼ぶ。
   - `strategy_batch_size >= 2` の `run` 経路では最大 `strategy_batch_size` 件まで事前確保済みバッファへ積み、`on_events` を呼ぶ。ただし **`ActionArrival` 到達の手前、非購読イベントの手前、`SnapshotTrigger` / `EndOfStream` フラグ到達後、`hash_interval` 境界到達後、`max_events` 到達時、およびフィード終端時** に即座に確定フラッシュする。
-  - バッチ内の `context.now_ns`（および `submit_action` の加算基準時刻）はバッチ末尾イベントの `timestamp_ns`、`context.history` はバッチ内末尾イベントまでを反映した状態とする。バッチ内で `ERR_STRATEGY_FAILURE` が発生した場合は、そのバッチのトレースを出力せず `Poisoned` へ遷移する。
+  - バッチ内の `context.now_ns`（および `submit_action` の加算基準時刻）はバッチ末尾イベントの `timestamp_ns`、`context.history` はバッチ内末尾イベントまでを反映した状態とする。バッチ内で `ERR_STRATEGY_FAILURE` が発生した場合は、そのバッチのトレースを出力せず `Poisoned` へ遷移する。なお、`strategy_batch_size >= 2` かつ `submit_action` を併用する場合、`max_events` 等の `run` 分割境界によってフラッシュ境界が変わり、結果としてアクションの到達時刻およびシミュレーション結果が変化し得る点に留意する（決定論性を保つには `strategy_batch_size == 1` または同一の分割境界を用いる）。
 - **引数**:
   - `context`: 2.3節の `Context`。
   - `event`: 処理中のイベントの `EVENT_RECORD`（読み取り専用。コールバック中のみ有効）。
@@ -605,3 +605,4 @@ sequenceDiagram
 | Rev.1.6 | 2026-12-04 | xzyozi | `ExecutionPort` の結果として受け付ける `event_type` を、`OrderAck`（17）と `Fill`（18）だけから、応答の範囲 17〜31 に広げた（1.3節、2.2節、2.7節、2.8節、3.1節フロー図・手順5・手順7、4.1節 `ERR_PORT_FAILURE`、5.1節 TR-019・TR-020）。名前のない種別の保存・復元を TR-029・TR-030 として追加した。スナップショットの形式は変わらない（EK-DS-001 Rev.2.2）。 |
 | Rev.1.7 | 2026-12-05 | xzyozi | Issue #57（汎用コア純化）：`ExecutionPort` / `on_market_event` を `EnvironmentPort` / `on_observation` へ、`exec_state_max_bytes` を `env_state_max_bytes` へ更新し、`KernelConfig` から `price_scale_exp`・`qty_scale_exp` を削除（EK-DS-001 Rev.3.0 と同期）。 |
 | Rev.1.8 | 2026-12-09 | xzyozi | 応答の範囲 17〜31（Rev.1.6）の反映漏れを直した。2.3節の `action_queue_capacity` の目安、2.5節の履歴ウィンドウに入れないイベント、3.1節の手順5・手順6、5.1節 TR-020 で、`OrderAck` と `Fill` だけを挙げていた記述を応答（17〜31）に改めた。 |
+| Rev.1.9 | 2026-12-19 | xzyozi | Issue #90（画面連携壁打ち #80〜#82 反映）：2.2節（F-003 `run`）で `SnapshotTrigger` / `RUN_SNAPSHOT_REQUESTED` を汎用の中断トリガーとしても利用可能である旨を明記し、2.8節（F-010 `Strategy`）で `strategy_batch_size >= 2` と `submit_action` 併用時に `run` 分割境界（`max_events` 等）で結果が変わり得る旨を追記した。 |
