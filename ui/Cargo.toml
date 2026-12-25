@@ -1,0 +1,13 @@
+[package]
+name = "event-kernel-ui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Deterministic Event Kernel 向け画面（UI）連携クレート（モノトニック時刻・統合フィード・ホスト層データ表・結果チャネル）"
+
+[lib]
+name = "ek_ui"
+
+[dependencies]
+event-kernel-core = { path = "../core" }
