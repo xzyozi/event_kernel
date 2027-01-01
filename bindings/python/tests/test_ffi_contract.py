@@ -1250,8 +1250,13 @@ def test_e2e_python_multifeed_std_payload_batch_mask_arrow_and_snapshot_v2(tmp_p
         trace_sink=trace_ref,
     )
     k_ref.init_strategy_arena(0, b"PYE2E001")
-    while k_ref.run().status == ek.StepStatus.SNAPSHOT_REQUESTED:
-        pass
+    for _ in range(100):
+        ref_res = k_ref.run()
+        if ref_res.status != ek.StepStatus.SNAPSHOT_REQUESTED:
+            break
+    else:
+        raise AssertionError("k_ref.run() did not terminate within 100 SNAPSHOT_REQUESTED iterations")
+    assert ref_res.status == ek.StepStatus.FINISHED
     assert k_ref.state_digest() == expected_digest
     assert k_ref.read_strategy_arena(0, 16) == expected_arena
     assert k_ref.export_fills().digest() == expected_fills_digest
